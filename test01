@@ -1,0 +1,248 @@
+#define SDL_MAIN_USE_CALLBACKS 1
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <vector>
+#include <algorithm>
+
+class button {
+public:
+    Uint64 last;
+    SDL_FRect rect;
+    Uint64 CDtime;
+    const char* text = nullptr;
+
+    button(float x, float y, float w, float h)
+        : rect{x, y, w, h} ,last(0),CDtime(500){}
+
+    bool inside(float mx, float my) {
+        return mx >= rect.x && mx < rect.x + rect.w
+            && my >= rect.y && my < rect.y + rect.h;
+    }
+
+    bool pressed(SDL_Event* event) {
+        return event->type == SDL_EVENT_MOUSE_BUTTON_DOWN
+            && event->button.button == SDL_BUTTON_LEFT
+            && inside(event->button.x, event->button.y);
+    }
+
+    void render(SDL_Renderer* renderer) {
+        float mx, my;
+        SDL_GetMouseState(&mx, &my);
+
+        if (inside(mx, my))
+            SDL_SetRenderDrawColor(renderer, 100, 180, 255, 255);
+        else
+            SDL_SetRenderDrawColor(renderer, 50, 120, 220, 255);
+
+        SDL_RenderFillRect(renderer, &rect);
+    }
+};
+enum Height{
+    sky , gnd
+};
+// 被呼叫出來的角色資料
+struct STATS{
+    int hp;
+    int atk;
+    Uint64 cd;
+    Height height;
+    float speed;
+};
+class Unit {
+public:
+    SDL_FRect rect;
+    STATS basic_stats;
+    bool isGood;
+    bool isMelee;
+    Unit(bool isG):isGood(isG) ,isMelee(true){}
+    Unit(STATS st , bool isG ):basic_stats(st),isGood(isG),isMelee(true){}
+    float frontX()  const{return isGood ? (rect.x + rect.w) : rect.x;}
+    float centerX() const {return rect.x + rect.w * 0.5f;}
+};
+// 世界座標 -> 螢幕座標
+SDL_FRect worldToScreen(const SDL_FRect& worldRect, const SDL_FRect& camera) {
+    return {
+        worldRect.x - camera.x,
+        worldRect.y - camera.y,
+        worldRect.w,
+        worldRect.h
+    };
+}
+
+struct AppState {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+
+    // 視窗與世界尺寸
+    const float SCREEN_W = 800.0f;
+    const float SCREEN_H = 600.0f;
+    const float WORLD_W  = 2400.0f;
+    const float WORLD_H  = 600.0f;
+
+    // 攝影機（現在由玩家用 A / D 直接控制）
+    SDL_FRect camera = {0, 0, 800, 600};
+    float cameraSpeed = 500.0f;
+
+    // UI 召喚按鈕（固定在螢幕左上角）
+    button summonBtn{20, 20, 80, 40};
+    
+
+    // 世界物件
+    SDL_FRect ground = {0, 500, 2400, 100};
+    std::vector<Unit> ally; // 存放所有被呼叫出來的角色
+    std::vector<Unit> enemy; // 存放所有被呼叫出來的角色
+
+    float ally_front;
+    float enemy_front;
+    
+    
+    Uint64 last = 0;
+};
+
+// Initialization
+SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
+    if (!SDL_Init(SDL_INIT_VIDEO))
+        return SDL_APP_FAILURE;
+
+    auto* state = new AppState();
+    *appstate = state;
+
+    if (!SDL_CreateWindowAndRenderer("Summon & Scroll Camera",(int)state->SCREEN_W, (int)state->SCREEN_H, 0,&state->window, &state->renderer ))
+    {
+        return SDL_APP_FAILURE;
+    }
+
+    SDL_SetRenderVSync(state->renderer, 1);//這行程式碼的作用是「開啟垂直同步（VSync）」，讓遊戲的畫面更新頻率（FPS）鎖定並對齊你電腦螢幕的更新率（例如 60Hz 就鎖在 60 FPS，144Hz 就鎖在 144 FPS）。
+    state->last = SDL_GetTicks();
+
+    return SDL_APP_CONTINUE;
+}
+
+// Event
+SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
+    auto* state = static_cast<AppState*>(appstate);
+
+    if (event->type == SDL_EVENT_QUIT)
+        return SDL_APP_SUCCESS;
+
+    // 按下按鈕 -> 呼叫一隻新角色
+    if (state->summonBtn.pressed(event)) {
+        Uint64 now = SDL_GetTicks();
+        if (now - state->summonBtn.last > state->summonBtn.CDtime) {
+            state->summonBtn.last = now;
+            STATS st = {100,10,5,gnd,150.0f};
+            Unit newUnit(st,true);
+            
+            newUnit.rect  = {50.0f, 440.0f, 40.0f, 60.0f}; // 從世界座標 x=50 出發
+            state->ally.push_back(newUnit);
+            SDL_Log("Summoned a unit! Total units: %zu", state->ally.size());
+        }
+        
+    }
+    
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_SPACE &&!event->key.repeat){
+        
+        
+        
+        STATS st = {100,10,5,gnd,-150.0f};
+        Unit newUnit1(st,false);
+        
+        newUnit1.rect  = {2300.0f, 440.0f, 40.0f, 60.0f}; // 從世界座標 x=50 出發
+        state->enemy.push_back(newUnit1);
+        SDL_Log("Summoned a unit! Total units: %zu", state->ally.size());
+        
+        
+    }
+
+    return SDL_APP_CONTINUE;
+}
+
+// Update & Render
+SDL_AppResult SDL_AppIterate(void* appstate) {
+    auto* state = static_cast<AppState*>(appstate);
+
+    // 1. Delta Time
+    Uint64 now = SDL_GetTicks();
+    float dt = (now - state->last) / 1000.0f;
+    state->last = now;
+
+    // 2. 鍵盤直接捲動攝影機（無法控制角色）
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+
+    if (keys[SDL_SCANCODE_A]) state->camera.x -= state->cameraSpeed * dt;
+    if (keys[SDL_SCANCODE_D]) state->camera.x += state->cameraSpeed * dt;
+
+    // 限制攝影機不超出世界左右邊界
+    state->camera.x = SDL_clamp(state->camera.x, 0.0f, state->WORLD_W - state->camera.w);
+
+    // 3. 更新所有被呼叫的角色（自動往右移動）
+    state->ally_front=0;
+    state->enemy_front=2400;
+//    for (auto& u : state->ally) {state->ally_front=std::max(u.frontX(),state->ally_front);}
+    for (auto& u : state->enemy) {state->enemy_front = std::min(u.frontX(), state->enemy_front);}
+    
+    for (auto& u : state->ally) {
+        u.rect.x =std::min(u.rect.x + u.basic_stats.speed * dt,state->enemy_front- u.rect.w);
+        state->ally_front=std::max(u.frontX(),state->ally_front);
+    }
+    for (auto& u : state->enemy) {
+        u.rect.x =std::max(u.rect.x + u.basic_stats.speed * dt,state->ally_front);
+        state->enemy_front = std::min(u.frontX(), state->enemy_front);
+    }
+    
+    // 清除已經走出世界右邊界的角色，避免記憶體無限增加
+    state->ally.erase(std::remove_if(state->ally.begin(), state->ally.end(),[state](const Unit& u) { return u.rect.x > state->WORLD_W; }),state->ally.end());
+    
+    state->enemy.erase(std::remove_if(state->enemy.begin(), state->enemy.end(),[state](const Unit& u) { return u.rect.x > state->WORLD_W; }),state->enemy.end());
+
+
+    // 4. Render
+    SDL_Renderer* renderer = state->renderer;
+
+    SDL_SetRenderDrawColor(renderer, 30, 30, 40, 255);
+    SDL_RenderClear(renderer);
+
+    // 畫背景參考柱子
+    SDL_SetRenderDrawColor(renderer, 70, 70, 90, 255);
+    for (float x = 100.0f; x < state->WORLD_W; x += 200.0f) {
+        SDL_FRect pillar = {x, 300.0f, 30.0f, 200.0f};
+        SDL_FRect pillarScreen = worldToScreen(pillar, state->camera);
+        SDL_RenderFillRect(renderer, &pillarScreen);
+    }
+
+    // 畫地板（世界座標 -> 螢幕座標）
+    SDL_SetRenderDrawColor(renderer, 0, 180, 0, 255);
+    SDL_FRect groundScreen = worldToScreen(state->ground, state->camera);
+    SDL_RenderFillRect(renderer, &groundScreen);
+
+    // 畫所有被呼叫出來的角色（世界座標 -> 螢幕座標）
+    SDL_SetRenderDrawColor(renderer, 255, 60, 60, 255);
+    for (const auto& u : state->ally) {
+        SDL_FRect unitScreen = worldToScreen(u.rect, state->camera);
+        SDL_RenderFillRect(renderer, &unitScreen);
+    }
+    
+    SDL_SetRenderDrawColor(renderer, 0, 60, 60, 255);
+    for (const auto& u : state->enemy) {
+        SDL_FRect unitScreen = worldToScreen(u.rect, state->camera);
+        SDL_RenderFillRect(renderer, &unitScreen);
+    }
+
+    // 畫 UI 按鈕（固定在螢幕上，不扣 camera）
+    state->summonBtn.render(renderer);
+
+    SDL_RenderPresent(renderer);
+
+    return SDL_APP_CONTINUE;
+}
+
+// Cleanup
+void SDL_AppQuit(void* appstate, SDL_AppResult result) {
+    auto* state = static_cast<AppState*>(appstate);
+    if (state) {
+        if (state->renderer) SDL_DestroyRenderer(state->renderer);
+        if (state->window)   SDL_DestroyWindow(state->window);
+        delete state;
+    }
+}
