@@ -1,0 +1,559 @@
+#define SDL_MAIN_USE_CALLBACKS 1
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <vector>
+#include <algorithm>
+#include <random>
+#include <cstdint>
+#include <cmath>
+
+using namespace std;
+
+// 【修正 1】補上全域唯一 ID 產生器
+inline uint64_t generateId() {
+    static uint64_t nextId = 1;
+    return nextId++;
+}
+
+class button {
+public:
+    Uint64 last;
+    SDL_FRect rect;
+    Uint64 CDtime;
+    const char* text = nullptr;
+
+    button(float x, float y, float w, float h)
+        : rect{x, y, w, h}, last(0), CDtime(500) {}
+
+    bool inside(float mx, float my) {
+        return mx >= rect.x && mx < rect.x + rect.w
+            && my >= rect.y && my < rect.y + rect.h;
+    }
+
+    bool pressed(SDL_Event* event) {
+        return event->type == SDL_EVENT_MOUSE_BUTTON_DOWN
+            && event->button.button == SDL_BUTTON_LEFT
+            && inside(event->button.x, event->button.y);
+    }
+
+    void render(SDL_Renderer* renderer) {
+        float mx, my;
+        SDL_GetMouseState(&mx, &my);
+
+        if (inside(mx, my))
+            SDL_SetRenderDrawColor(renderer, 100, 180, 255, 255);
+        else
+            SDL_SetRenderDrawColor(renderer, 50, 120, 220, 255);
+
+        SDL_RenderFillRect(renderer, &rect);
+    }
+};
+
+enum Height {
+    sky, gnd
+};
+
+enum class UnitState {
+    Moving,   // 前進索敵中
+    Windup,   // 停步蓄力前搖中
+    Cooldown  // 出手完畢冷卻中
+};
+
+struct STATS {
+    int maxHp;
+    int atk;
+
+    float triggerRange;   // 距離敵人多少像素時停下腳步
+    Uint64 windupMs;      // 前搖時間 (ms)，時間到才真正出手
+    Uint64 cooldownMs;    // 冷卻時間 (ms)，時間到才進行下一輪判定
+
+    float speed;          // 移動速度 (統一填正數，方向由 isGood 決定)
+    Height height = gnd;
+    bool canHitGnd = true;
+    bool canHitSky = false;
+
+    bool isProjectile = false; // false = 近戰瞬發, true = 遠戰發射子彈
+    bool isAoE = false;        // false = 單點傷害, true = 範圍傷害
+    float hitOffset = 0.0f;    // (近戰用) 打擊區間起點距離 frontX 的偏移
+    float hitLength = 35.0f;   // (近戰用) 打擊區間的固定長度 L
+
+    // (遠戰投射物專用屬性)
+    float projSpeed = 400.0f;
+    float splashRadius = 0.0f; // 0 = 單點命中, 大於 0 = 撞擊點左右擴散半徑
+};
+
+struct Projectile {
+    uint64_t id;
+    SDL_FRect rect;
+    bool isGood;
+    int atk;
+    float speed;
+    float traveled = 0.0f;
+    float splashRadius;
+    float maxDistance;
+    bool isAoE;
+    bool canHitGnd;
+    bool canHitSky;
+    bool expired = false;
+};
+
+class Unit {
+public:
+    uint64_t id;
+    SDL_FRect rect;
+    STATS basic_stats;
+    int currentHp;
+    bool isGood;
+
+    UnitState state = UnitState::Moving;
+    Uint64 stateStartTime = 0;
+    Uint64 attackEffectUntil = 0;
+    Uint64 hurtFlashUntil = 0;
+
+    Unit(STATS st, bool isG)
+        : id(generateId()), basic_stats(st), currentHp(st.maxHp), isGood(isG) {}
+
+    float frontX()  const { return isGood ? (rect.x + rect.w) : rect.x; }
+    bool isDead()   const { return currentHp <= 0; }
+    float centerX() const { return rect.x + rect.w * 0.5f; }
+
+    void takeDamage(int dmg, Uint64 now) {
+        currentHp = std::max(0, currentHp - dmg);
+        hurtFlashUntil = now + 90;
+    }
+
+    bool canTargetHeight(Height targetHeight) const {
+        return (targetHeight == gnd && basic_stats.canHitGnd) ||
+               (targetHeight == sky && basic_stats.canHitSky);
+    }
+};
+
+struct TargetCandidate {
+    Unit* unit;
+    float dist;
+};
+
+inline size_t getRandomIndex(size_t count) {
+    static std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<size_t> dist(0, count - 1);
+    return dist(rng);
+}
+
+int applyDamageZone(
+    float zoneLeft, float zoneRight, float refX,
+    int atk, bool isAoE, bool canHitGnd, bool canHitSky,
+    vector<Unit>& targets, Uint64 now
+) {
+    vector<TargetCandidate> candidates;
+
+    for (auto& t : targets) {
+        if (t.isDead()) continue;
+
+        bool heightOk = (t.basic_stats.height == gnd && canHitGnd) ||
+                        (t.basic_stats.height == sky && canHitSky);
+        if (!heightOk) continue;
+
+        float tLeft = t.rect.x;
+        float tRight = t.rect.x + t.rect.w;
+        if (zoneLeft <= tRight && zoneRight >= tLeft) {
+            float dist = std::abs(t.frontX() - refX);
+            candidates.push_back({&t, dist});
+        }
+    }
+
+    if (candidates.empty()) return 0;
+
+    if (isAoE) {
+        for (auto& c : candidates) {
+            c.unit->takeDamage(atk, now);
+        }
+        return static_cast<int>(candidates.size());
+    }
+
+    float minDist = candidates[0].dist;
+    for (const auto& c : candidates) {
+        if (c.dist < minDist) minDist = c.dist;
+    }
+
+    vector<Unit*> closestGroup;
+    for (const auto& c : candidates) {
+        if (std::abs(c.dist - minDist) <= 0.001f) {
+            closestGroup.push_back(c.unit);
+        }
+    }
+
+    Unit* chosenTarget = closestGroup[getRandomIndex(closestGroup.size())];
+    chosenTarget->takeDamage(atk, now);
+    return 1;
+}
+
+bool hasEnemyInTriggerRange(const Unit& u, const std::vector<Unit>& targets) {
+    for (const auto& t : targets) {
+        if (t.isDead() || !u.canTargetHeight(t.basic_stats.height)) continue;
+
+        float dist = u.isGood ? (t.frontX() - u.frontX()) : (u.frontX() - t.frontX());
+        bool inFrontOfBack = u.isGood ? (t.rect.x + t.rect.w > u.rect.x)
+                                      : (t.rect.x < u.rect.x + u.rect.w);
+
+        if (inFrontOfBack && dist <= u.basic_stats.triggerRange) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void releaseAttack(Unit& u, vector<Unit>& targets, vector<Projectile>& projectiles, Uint64 now) {
+    const STATS& st = u.basic_stats;
+    u.attackEffectUntil = now + 120;
+
+    if (!st.isProjectile) {
+        float zoneLeft  = u.isGood ? (u.frontX() + st.hitOffset)
+                                   : (u.frontX() - st.hitOffset - st.hitLength);
+        float zoneRight = zoneLeft + st.hitLength;
+
+        applyDamageZone(zoneLeft, zoneRight, u.frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now);
+    } else {
+        Projectile p;
+        p.id = generateId();
+        p.isGood = u.isGood;
+        p.rect = {
+            u.isGood ? u.frontX() : (u.frontX() - 14.0f),
+            u.rect.y + u.rect.h * 0.4f,
+            14.0f,
+            8.0f
+        };
+        p.atk = st.atk;
+        p.speed = u.isGood ? st.projSpeed : -st.projSpeed;
+        // 【修正 2】修正拼字 st.itLength -> st.hitLength (遠戰時通常加 80.0f 容錯)
+        p.maxDistance = st.triggerRange + 80.0f;
+        p.splashRadius = st.splashRadius;
+        p.isAoE = st.isAoE;
+        p.canHitGnd = st.canHitGnd;
+        p.canHitSky = st.canHitSky;
+
+        projectiles.push_back(p);
+    }
+}
+
+void updateUnits(vector<Unit>& units, vector<Unit>& targets, vector<Projectile>& projectiles, float dt, Uint64 now) {
+    for (auto& u : units) {
+        switch (u.state) {
+            case UnitState::Moving:
+                if (hasEnemyInTriggerRange(u, targets)) {
+                    u.state = UnitState::Windup;
+                    u.stateStartTime = now;
+                } else {
+                    u.rect.x += u.basic_stats.speed * (u.isGood ? 1.0f : -1.0f) * dt;
+                }
+                break;
+
+            case UnitState::Windup:
+                if (now - u.stateStartTime >= u.basic_stats.windupMs) {
+                    releaseAttack(u, targets, projectiles, now);
+                    u.state = UnitState::Cooldown;
+                    u.stateStartTime = now;
+                }
+                break;
+
+            case UnitState::Cooldown:
+                if (now - u.stateStartTime >= u.basic_stats.cooldownMs) {
+                    if (hasEnemyInTriggerRange(u, targets)) {
+                        u.state = UnitState::Windup;
+                        u.stateStartTime = now;
+                    } else {
+                        u.state = UnitState::Moving;
+                    }
+                }
+                break;
+        }
+    }
+}
+
+void updateProjectiles(vector<Projectile>& projectiles, vector<Unit>& targets, float dt, Uint64 now) {
+    for (auto& p : projectiles) {
+        if (p.expired) continue;
+
+        float step = p.speed * dt;
+        p.rect.x += step;
+        p.traveled += std::abs(step);
+
+        if (p.traveled >= p.maxDistance) {
+            p.expired = true;
+            continue;
+        }
+
+        bool hasCollided = false;
+        for (const auto& t : targets) {
+            if (t.isDead()) continue;
+
+            bool heightOk = (t.basic_stats.height == gnd && p.canHitGnd) ||
+                            (t.basic_stats.height == sky && p.canHitSky);
+            if (!heightOk) continue;
+
+            if (p.rect.x <= t.rect.x + t.rect.w && p.rect.x + p.rect.w >= t.rect.x) {
+                hasCollided = true;
+                break;
+            }
+        }
+
+        if (hasCollided) {
+            float impactX = p.isGood ? (p.rect.x + p.rect.w) : p.rect.x;
+            float zoneLeft  = p.isAoE ? (impactX - p.splashRadius) : p.rect.x;
+            float zoneRight = p.isAoE ? (impactX + p.splashRadius) : (p.rect.x + p.rect.w);
+
+            applyDamageZone(zoneLeft, zoneRight, impactX, p.atk, p.isAoE, p.canHitGnd, p.canHitSky, targets, now);
+            p.expired = true;
+        }
+    }
+}
+
+// 世界座標 -> 螢幕座標
+SDL_FRect worldToScreen(const SDL_FRect& worldRect, const SDL_FRect& camera) {
+    return {
+        worldRect.x - camera.x,
+        worldRect.y - camera.y,
+        worldRect.w,
+        worldRect.h
+    };
+}
+
+// 【修正 6】補上單位渲染函式 (本體、受擊閃白、近戰揮砍框、血條)
+void renderUnit(SDL_Renderer* renderer, const Unit& u, const SDL_FRect& camera, Uint64 now, SDL_Color bodyColor) {
+    SDL_FRect unitScreen = worldToScreen(u.rect, camera);
+
+    if (now < u.hurtFlashUntil) {
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    } else {
+        SDL_SetRenderDrawColor(renderer, bodyColor.r, bodyColor.g, bodyColor.b, bodyColor.a);
+    }
+    SDL_RenderFillRect(renderer, &unitScreen);
+
+    if (!u.basic_stats.isProjectile && now < u.attackEffectUntil) {
+        float zoneLeft = u.isGood ? (u.frontX() + u.basic_stats.hitOffset)
+                                  : (u.frontX() - u.basic_stats.hitOffset - u.basic_stats.hitLength);
+        SDL_FRect slashWorld = { zoneLeft, u.rect.y + 10.0f, u.basic_stats.hitLength, u.rect.h - 20.0f };
+        SDL_FRect slashScreen = worldToScreen(slashWorld, camera);
+        SDL_SetRenderDrawColor(renderer, 255, 230, 80, 200);
+        SDL_RenderFillRect(renderer, &slashScreen);
+    }
+
+    float hpRatio = static_cast<float>(u.currentHp) / static_cast<float>(u.basic_stats.maxHp);
+    SDL_FRect hpBg = { unitScreen.x, unitScreen.y - 10.0f, unitScreen.w, 5.0f };
+    SDL_FRect hpFg = { unitScreen.x, unitScreen.y - 10.0f, unitScreen.w * hpRatio, 5.0f };
+
+    SDL_SetRenderDrawColor(renderer, 60, 20, 20, 255);
+    SDL_RenderFillRect(renderer, &hpBg);
+    SDL_SetRenderDrawColor(renderer, 50, 220, 80, 255);
+    SDL_RenderFillRect(renderer, &hpFg);
+}
+
+struct AppState {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+
+    const float SCREEN_W = 800.0f;
+    const float SCREEN_H = 600.0f;
+    const float WORLD_W  = 2400.0f;
+    const float WORLD_H  = 600.0f;
+
+    SDL_FRect camera = {0, 0, 800, 600};
+    float cameraSpeed = 500.0f;
+
+    button summonBtn{20, 20, 80, 40};
+
+    SDL_FRect ground = {0, 500, 2400, 100};
+    vector<Unit> ally;
+    vector<Unit> enemy;
+    vector<Projectile> allyProjectiles;
+    vector<Projectile> enemyProjectiles;
+
+    Uint64 last = 0;
+};
+
+// Initialization
+SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
+    if (!SDL_Init(SDL_INIT_VIDEO))
+        return SDL_APP_FAILURE;
+
+    auto* state = new AppState();
+    *appstate = state;
+
+    if (!SDL_CreateWindowAndRenderer("Summon & Scroll Camera", (int)state->SCREEN_W, (int)state->SCREEN_H, 0, &state->window, &state->renderer)) {
+        return SDL_APP_FAILURE;
+    }
+    SDL_SetRenderDrawBlendMode(state->renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderVSync(state->renderer, 1);
+    state->last = SDL_GetTicks();
+
+    return SDL_APP_CONTINUE;
+}
+
+// Event
+SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
+    auto* state = static_cast<AppState*>(appstate);
+
+    if (event->type == SDL_EVENT_QUIT)
+        return SDL_APP_SUCCESS;
+
+    if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
+        STATS st{};
+        bool spawnAlly = false;
+
+        if (event->key.scancode == SDL_SCANCODE_1) {
+            // 1. 近戰單點
+            st = {150, 35, 30.0f, 250, 600, 150.0f, gnd, true, false, false, false, 0.0f, 35.0f};
+            spawnAlly = true;
+        } else if (event->key.scancode == SDL_SCANCODE_2) {
+            // 2. 近戰範圍
+            st = {220, 45, 40.0f, 500, 1200, 110.0f, gnd, true, false, false, true, 0.0f, 55.0f};
+            spawnAlly = true;
+        } else if (event->key.scancode == SDL_SCANCODE_3) {
+            // 3. 遠戰單點
+            st = {80, 25, 320.0f, 300, 800, 120.0f, gnd, true, true, true, false, 0.0f, 0.0f, 450.0f, 0.0f};
+            spawnAlly = true;
+        } else if (event->key.scancode == SDL_SCANCODE_4) {
+            // 4. 遠戰範圍
+            st = {70, 50, 380.0f, 600, 1500, 100.0f, gnd, true, true, true, true, 0.0f, 0.0f, 320.0f, 65.0f};
+            spawnAlly = true;
+        }
+
+        if (spawnAlly) {
+            Unit u(st, true);
+            u.rect = {50.0f, 440.0f, 40.0f, 60.0f};
+            state->ally.push_back(u);
+        }
+    }
+
+    // 【修正 3】按鈕召喚改用新版 STATS 欄位格式
+    if (state->summonBtn.pressed(event)) {
+        Uint64 now = SDL_GetTicks();
+        if (now - state->summonBtn.last > state->summonBtn.CDtime) {
+            state->summonBtn.last = now;
+            STATS st = {150, 25, 30.0f, 200, 600, 150.0f, gnd, true, false, false, false, 0.0f, 35.0f};
+            Unit newUnit(st, true);
+            newUnit.rect = {50.0f, 440.0f, 40.0f, 60.0f};
+            state->ally.push_back(newUnit);
+        }
+    }
+    
+
+    // 【修正 3】空白鍵召喚敵方單位，速度填正數 140.0f (方向由 isGood=false 控制)
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_SPACE && !event->key.repeat) {
+        STATS st = {140, 20, 30.0f, 250, 700, 140.0f, gnd, true, false, false, false, 0.0f, 35.0f};
+        Unit newUnit1(st, false);
+        newUnit1.rect = {2000.0f, 440.0f, 40.0f, 60.0f};
+        state->enemy.push_back(newUnit1);
+    }
+    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_M && !event->key.repeat) {
+        STATS st = {1400, 20, 30.0f, 250, 700, 140.0f, gnd, true, false, false, false, 0.0f, 35.0f};
+        Unit newUnit1(st, false);
+        newUnit1.rect = {2000.0f, 440.0f, 40.0f, 60.0f};
+        state->enemy.push_back(newUnit1);
+    }
+
+    return SDL_APP_CONTINUE;
+}
+
+// Update & Render
+SDL_AppResult SDL_AppIterate(void* appstate) {
+    auto* state = static_cast<AppState*>(appstate);
+
+    // 1. Delta Time
+    Uint64 now = SDL_GetTicks();
+    float dt = (now - state->last) / 1000.0f;
+    state->last = now;
+
+    // 2. 攝影機控制
+    const bool* keys = SDL_GetKeyboardState(nullptr);
+    if (keys[SDL_SCANCODE_A]) state->camera.x -= state->cameraSpeed * dt;
+    if (keys[SDL_SCANCODE_D]) state->camera.x += state->cameraSpeed * dt;
+    state->camera.x = SDL_clamp(state->camera.x, 0.0f, state->WORLD_W - state->camera.w);
+
+    // 【修正 4】改為呼叫新版的單位狀態機與投射物更新
+    updateUnits(state->ally, state->enemy, state->allyProjectiles, dt, now);
+    updateUnits(state->enemy, state->ally, state->enemyProjectiles, dt, now);
+
+    updateProjectiles(state->allyProjectiles, state->enemy, dt, now);
+    updateProjectiles(state->enemyProjectiles, state->ally, dt, now);
+
+    // 【修正 5】統一清除死亡單位、超出地圖邊界單位與過期子彈
+    state->ally.erase(
+        std::remove_if(state->ally.begin(), state->ally.end(),
+            [state](const Unit& u) { return u.isDead() || u.rect.x > state->WORLD_W; }),
+        state->ally.end()
+    );
+
+    state->enemy.erase(
+        std::remove_if(state->enemy.begin(), state->enemy.end(),
+            [](const Unit& u) { return u.isDead() || (u.rect.x + u.rect.w) < 0.0f; }),
+        state->enemy.end()
+    );
+
+    state->allyProjectiles.erase(
+        std::remove_if(state->allyProjectiles.begin(), state->allyProjectiles.end(),
+            [](const Projectile& p) { return p.expired; }),
+        state->allyProjectiles.end()
+    );
+
+    state->enemyProjectiles.erase(
+        std::remove_if(state->enemyProjectiles.begin(), state->enemyProjectiles.end(),
+            [](const Projectile& p) { return p.expired; }),
+        state->enemyProjectiles.end()
+    );
+
+    // 4. Render
+    SDL_Renderer* renderer = state->renderer;
+    SDL_SetRenderDrawColor(renderer, 30, 30, 40, 255);
+    SDL_RenderClear(renderer);
+
+    // 背景參考柱子
+    SDL_SetRenderDrawColor(renderer, 70, 70, 90, 255);
+    for (float x = 100.0f; x < state->WORLD_W; x += 200.0f) {
+        SDL_FRect pillar = {x, 300.0f, 30.0f, 200.0f};
+        SDL_FRect pillarScreen = worldToScreen(pillar, state->camera);
+        SDL_RenderFillRect(renderer, &pillarScreen);
+    }
+
+    // 地板
+    SDL_SetRenderDrawColor(renderer, 0, 180, 0, 255);
+    SDL_FRect groundScreen = worldToScreen(state->ground, state->camera);
+    SDL_RenderFillRect(renderer, &groundScreen);
+
+    // 【修正 6】呼叫 renderUnit 繪製雙方單位 (含血條、閃白與揮砍框)
+    for (const auto& u : state->ally) {
+        renderUnit(renderer, u, state->camera, now, {255, 60, 60, 255});
+    }
+    for (const auto& u : state->enemy) {
+        renderUnit(renderer, u, state->camera, now, {60, 180, 220, 255});
+    }
+
+    // 【修正 6】繪製飛行中的投射物
+    SDL_SetRenderDrawColor(renderer, 255, 220, 100, 255);
+    for (const auto& p : state->allyProjectiles) {
+        SDL_FRect pScreen = worldToScreen(p.rect, state->camera);
+        SDL_RenderFillRect(renderer, &pScreen);
+    }
+    SDL_SetRenderDrawColor(renderer, 255, 100, 220, 255);
+    for (const auto& p : state->enemyProjectiles) {
+        SDL_FRect pScreen = worldToScreen(p.rect, state->camera);
+        SDL_RenderFillRect(renderer, &pScreen);
+    }
+
+    // UI 按鈕
+    state->summonBtn.render(renderer);
+
+    SDL_RenderPresent(renderer);
+    return SDL_APP_CONTINUE;
+}
+
+// Cleanup
+void SDL_AppQuit(void* appstate, SDL_AppResult result) {
+    auto* state = static_cast<AppState*>(appstate);
+    if (state) {
+        if (state->renderer) SDL_DestroyRenderer(state->renderer);
+        if (state->window)   SDL_DestroyWindow(state->window);
+        delete state;
+    }
+}
+
