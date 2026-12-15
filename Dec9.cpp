@@ -29,84 +29,143 @@ void drawTextureFit(SDL_Renderer* renderer, SDL_Texture* tex, const SDL_FRect& a
 
 // =====================================================================
 // button：可點擊、有冷卻時間的召喚按鈕
-//   冷卻中：按鈕底色變暗，亮色「進度條」由左往右填滿，填滿 = 可以再按
+//
+//   外觀（一個按鈕由下往上疊 5 層，後畫的蓋住先畫的）：
+//
+//     ┌──────────────────────────┐
+//     │1 ← 按鍵編號               │  第 4 層：文字
+//     │███████████░░░░░░░░░░░░░░ │  第 1 層：暗色底（░）
+//     │████ 角色圖 ███░░░░░░░░░░ │  第 2 層：進度條（█），由左往右長
+//     │███████████░░░░░░░░  1.2  │  第 3 層：角色圖示；右下角剩餘秒數
+//     └──────────────────────────┘  第 5 層：外框
+//
+//   冷卻的運作方式：
+//     按下時記錄時間 last。之後每一幀計算「已經過多久 ÷ 冷卻總時間」= 進度 (0~1)，
+//     進度條寬度 = 按鈕寬 × 進度。進度到 1 → 冷卻結束，可以再按。
 // =====================================================================
 class button {
 public:
-    Uint64 last;          // 上一次按下的時間 (ms)
-    SDL_FRect rect;
+    Uint64 last;          // 上一次按下的時間 (ms，來自 SDL_GetTicks())
+    SDL_FRect rect;       // 按鈕在「螢幕」上的位置與大小（UI 不受攝影機影響）
     Uint64 CDtime;        // 冷卻時間 (ms)
-    bool used = false;    // 還沒按過 → 遊戲一開始就可以按
+    bool used = false;    // 還沒按過 → 遊戲一開始就可以按（不然開局要先等一次冷卻）
     const char* text = nullptr;
 
     button(float x, float y, float w, float h, Uint64 cd = 500)
         : last(0), rect{x, y, w, h}, CDtime(cd) {}
 
+    // 點 (mx, my) 是否在按鈕範圍內
     bool inside(float mx, float my) const {
         return mx >= rect.x && mx < rect.x + rect.w
             && my >= rect.y && my < rect.y + rect.h;
     }
 
+    // 這個事件是不是「在按鈕上按下滑鼠左鍵」
     bool pressed(SDL_Event* event) {
         return event->type == SDL_EVENT_MOUSE_BUTTON_DOWN
             && event->button.button == SDL_BUTTON_LEFT
             && inside(event->button.x, event->button.y);
     }
 
-    // 冷卻進度：0 = 剛按下，1 = 冷卻完成
+    // 冷卻進度：0 = 剛按下，0.5 = 冷卻一半，1 = 冷卻完成
+    //   例：CDtime = 3000ms，按下後過了 750ms → 750 / 3000 = 0.25
     float cooldownProgress(Uint64 now) const {
-        if (!used || CDtime == 0) return 1.0f;
-        Uint64 passed = now - last;
-        if (passed >= CDtime) return 1.0f;
+        if (!used || CDtime == 0) return 1.0f;         // 沒按過或沒有冷卻 → 直接算完成
+        Uint64 passed = now - last;                    // 按下後經過幾毫秒
+        if (passed >= CDtime) return 1.0f;             // 超過冷卻時間 → 完成（不會超過 1）
+        // 兩個整數相除會無條件捨去成 0，所以要先轉成 float 再除
         return static_cast<float>(passed) / static_cast<float>(CDtime);
     }
     bool isReady(Uint64 now) const { return cooldownProgress(now) >= 1.0f; }
-    void startCooldown(Uint64 now)  { last = now; used = true; }
+    void startCooldown(Uint64 now)  { last = now; used = true; }   // 按下時呼叫：開始冷卻
 
-    // icon：按鈕上的角色圖（nullptr = 沒有圖），iconColor：沒有圖時改畫的色塊
+    // -----------------------------------------------------------------
+    // render：畫出整個按鈕，每一幀都在 SDL_AppIterate 裡被呼叫一次
+    //   renderer  ：畫圖用的渲染器
+    //   now       ：現在時間 (ms)，用來算冷卻進度
+    //   icon      ：按鈕上要顯示的角色圖（nullptr = 沒有圖）
+    //   iconColor ：沒有圖時，改畫一個這個顏色的小方塊
+    //   keyNumber ：左上角要顯示的按鍵編號（1~4）
+    // -----------------------------------------------------------------
     void render(SDL_Renderer* renderer, Uint64 now, SDL_Texture* icon, SDL_Color iconColor, int keyNumber) {
+        // 取得滑鼠「現在」的位置，用來判斷要不要顯示 hover（滑鼠移到上面）的亮色
         float mx, my;
         SDL_GetMouseState(&mx, &my);
-        float progress = cooldownProgress(now);
-        bool ready = progress >= 1.0f;
+        float progress = cooldownProgress(now);   // 0 ~ 1
+        bool ready = progress >= 1.0f;            // true = 可以按
 
-        // 1. 底色（冷卻中看到的暗色部分）
+        // ===== 第 1 層：暗色底 =====
+        // 先把整個按鈕塗成暗藍色。冷卻中「還沒填滿」的部分，看到的就是這一層
         SDL_SetRenderDrawColor(renderer, 35, 45, 70, 255);
         SDL_RenderFillRect(renderer, &rect);
 
-        // 2. 進度條：從左邊開始，寬度 = 按鈕寬 × 進度，冷卻完剛好填滿整個按鈕
+        // ===== 第 2 層：進度條（由左往右） =====
+        // 進度條跟按鈕「左上角一樣、高度一樣」，只有寬度乘上進度：
+        //   progress = 0    → 寬 0，看不到進度條（剛按下）
+        //   progress = 0.5  → 寬度一半，左半邊亮、右半邊暗
+        //   progress = 1    → 寬度 = 整個按鈕，完全蓋住暗色底（冷卻完成）
+        // 因為 x 固定在 rect.x、只有 w 在變，所以看起來是從左邊往右長
         SDL_FRect bar = { rect.x, rect.y, rect.w * progress, rect.h };
-        if (ready && inside(mx, my)) SDL_SetRenderDrawColor(renderer, 100, 180, 255, 255);  // 可以按 + 滑鼠在上面
-        else if (ready)              SDL_SetRenderDrawColor(renderer, 50, 120, 220, 255);   // 可以按
-        else                         SDL_SetRenderDrawColor(renderer, 60, 100, 160, 255);   // 冷卻中的進度條
+
+        // 進度條的顏色有三種狀態（SDL_SetRenderDrawColor 的參數是 R, G, B, A，範圍 0~255）：
+        //   可以按 + 滑鼠在上面 → 亮藍 (100, 180, 255)：提示「可以點」
+        //   可以按             → 藍色 (50, 120, 220)
+        //   冷卻中             → 灰藍 (60, 100, 160)：比可以按時暗，一看就知道還不能按
+        if (ready && inside(mx, my)) SDL_SetRenderDrawColor(renderer, 100, 180, 255, 255);
+        else if (ready)              SDL_SetRenderDrawColor(renderer, 50, 120, 220, 255);
+        else                         SDL_SetRenderDrawColor(renderer, 60, 100, 160, 255);
         SDL_RenderFillRect(renderer, &bar);
 
-        // 3. 角色圖示（冷卻中調暗）
+        // ===== 第 3 層：角色圖示 =====
+        // 圖示放在按鈕裡面、四周留一點空白（左邊多留，避開左上角的編號）
         SDL_FRect iconArea = { rect.x + 14.0f, rect.y + 6.0f, rect.w - 20.0f, rect.h - 12.0f };
         if (icon) {
+            // SDL_SetTextureColorMod：畫貼圖時，每個像素的 RGB 都乘上 (c / 255)
+            //   c = 255 → 原色；c = 130 → 亮度約剩一半 → 冷卻中的圖示看起來比較暗
             Uint8 c = ready ? 255 : 130;
-            SDL_SetTextureColorMod(icon, c, c, c);   // 顏色乘上 c/255 → 變暗
-            drawTextureFit(renderer, icon, iconArea);
-            SDL_SetTextureColorMod(icon, 255, 255, 255);   // 還原（同一張圖也拿來畫角色）
+            SDL_SetTextureColorMod(icon, c, c, c);
+            drawTextureFit(renderer, icon, iconArea);      // 等比例縮放、置中畫進 iconArea
+            // 一定要改回 255：同一張貼圖也拿來畫戰場上的角色，不改回去角色也會變暗
+            SDL_SetTextureColorMod(icon, 255, 255, 255);
         } else {
+            // 沒有圖片的角色（3、4 號）：畫一個代表色的小方塊
+            // 冷卻中把 RGB 都乘 0.5 → 變暗，跟有圖片時的效果一致
             SDL_FRect box = { rect.x + rect.w * 0.5f - 10.0f, rect.y + 14.0f, 20.0f, 32.0f };
             float k = ready ? 1.0f : 0.5f;
             SDL_SetRenderDrawColor(renderer, (Uint8)(iconColor.r * k), (Uint8)(iconColor.g * k), (Uint8)(iconColor.b * k), 255);
             SDL_RenderFillRect(renderer, &box);
         }
 
-        // 4. 文字：左上角是按鍵編號；冷卻中在右下角顯示剩幾秒
+        // ===== 第 4 層：文字（按鍵編號、剩餘秒數） =====
+        // SDL_RenderDebugText(renderer, x, y, 字串)：
+        //   SDL3 內建的簡易字型，每個字固定 8x8 像素，不需要字型檔、也不需要 SDL3_ttf。
+        //   只支援英文、數字、符號（ASCII），不能顯示中文。
+        //   顏色用的是目前的 SDL_SetRenderDrawColor。
+        //   (x, y) 是第一個字的左上角。
+        // 它只吃「字串」，所以數字要先用 SDL_snprintf 轉成字串（用法跟 printf 一樣，
+        // 只是結果寫進 buf 而不是印出來；sizeof(buf) 是上限，防止寫爆陣列）。
         char buf[16];
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);     // 文字用白色
+
+        // 左上角：按鍵編號。%d = 整數，例如 keyNumber = 2 → buf = "2"
+        // 位置往內縮 4 像素，不要貼著邊框
         SDL_snprintf(buf, sizeof(buf), "%d", keyNumber);
         SDL_RenderDebugText(renderer, rect.x + 4.0f, rect.y + 4.0f, buf);
+
+        // 右下角：冷卻中才顯示剩幾秒
         if (!ready) {
+            // 剩餘毫秒 = 冷卻總時間 - 已經過的時間，再 ÷ 1000 換成秒
             float remain = (CDtime - (now - last)) / 1000.0f;
+            // %.1f = 小數點後 1 位，例如 1.234 → "1.2"
             SDL_snprintf(buf, sizeof(buf), "%.1f", remain);
+            // "1.2" 是 3 個字 × 8 像素 = 24 像素寬，所以 x 從右邊往左退 28（多留 4 像素邊距）
+            // 字高 8 像素，所以 y 從底部往上退 12
             SDL_RenderDebugText(renderer, rect.x + rect.w - 28.0f, rect.y + rect.h - 12.0f, buf);
         }
 
-        // 5. 外框：可以按的時候是白框
+        // ===== 第 5 層：外框 =====
+        // SDL_RenderRect 只畫邊線（空心），SDL_RenderFillRect 才是實心
+        // 可以按：白框，很明顯；冷卻中：深色框，幾乎看不出來
         if (ready) SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         else       SDL_SetRenderDrawColor(renderer, 20, 25, 40, 255);
         SDL_RenderRect(renderer, &rect);
@@ -447,14 +506,20 @@ void renderUnit(SDL_Renderer* renderer, const Unit& u, const SDL_FRect& camera, 
 //   SDL_Texture：放在「顯示卡」的圖片，畫起來快，畫圖都用這個
 // =====================================================================
 SDL_Texture* loadSprite(SDL_Renderer* renderer, const char* fileName, int targetH = 128) {
-    // 從不同地方執行時「目前資料夾」不一樣，所以多試幾個位置
-    const char* base = SDL_GetBasePath();   // exe 所在的資料夾（結尾有斜線）
+    // 圖片一律用「相對位置」：allies 資料夾裡的檔案。
+    // 不寫死 D:\... 這種絕對路徑，因為別人電腦上的資料夾位置一定不一樣。
+    //
+    // 依序找兩個地方：
+    //   1. exe 所在資料夾裡的 allies/
+    //      → 給別人玩的時候，把 exe、SDL3.dll、allies 資料夾放在同一個資料夾就好，
+    //        不管對方從哪裡、用什麼方式開啟 exe 都找得到
+    //   2. 「目前工作資料夾」裡的 allies/
+    //      → 開發時用的：從 Dec9.cpp 所在的資料夾執行 exe 時，就會找到旁邊的 allies/
+    const char* base = SDL_GetBasePath();   // exe 所在的資料夾（SDL 會自動加上結尾的斜線）
     if (!base) base = "";
-    char candidates[4][512];
-    SDL_snprintf(candidates[0], 512, "2DTDG/allies/%s", fileName);              // 從 D:\coding\SDL3 執行（VS Code task）
-    SDL_snprintf(candidates[1], 512, "allies/%s", fileName);                    // 從 2DTDG 資料夾執行
-    SDL_snprintf(candidates[2], 512, "%s../../2DTDG/allies/%s", base, fileName); // exe 在 bin\Debug，直接雙擊
-    SDL_snprintf(candidates[3], 512, "%sallies/%s", base, fileName);            // exe 和 allies 資料夾放在一起
+    char candidates[2][512];
+    SDL_snprintf(candidates[0], 512, "%sallies/%s", base, fileName);   // 1. exe 旁邊的 allies/
+    SDL_snprintf(candidates[1], 512, "allies/%s", fileName);           // 2. 目前工作資料夾的 allies/
 
     SDL_Surface* surf = nullptr;
     for (auto& path : candidates) {
