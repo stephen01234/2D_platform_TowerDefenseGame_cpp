@@ -1,0 +1,61 @@
+# ===== macOS / Xcode (不推上 GitHub，避免路徑與個人設定衝突) =====
+.DS_Store
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+**/xcuserdata/
+
+# ===== Windows / VS Code =====
+.vscode/
+.vs/
+*.sln
+*.vcxproj*
+
+# ===== Build directories =====
+[Bb]uild/
+[Bb]uild-*/
+cmake-build-*/
+out/
+
+# ===== CMake generated files =====
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+install_manifest.txt
+compile_commands.json
+
+# ===== Compiled binaries & objects =====
+*.d
+*.slo
+*.lo
+*.o
+*.obj
+*.gch
+*.pch
+*.ilk
+*.pdb
+*.so
+*.dylib
+*.dll
+*.so.*
+*.mod
+*.smod
+*.lai
+*.la
+*.a
+*.lib
+*.exe
+*.out
+*.app
+*.dwo
+
+# ===== Temporary / package files =====
+*.tmp
+*.log
+*.bak
+*.swp
+vcpkg_installed/
+Testing/
+.cache/
