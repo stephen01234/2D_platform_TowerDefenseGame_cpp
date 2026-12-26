@@ -1,5 +1,4 @@
 #define SDL_MAIN_USE_CALLBACKS 1
-
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <vector>
@@ -174,8 +173,14 @@ public:
 };
 
 enum Height {
-    sky, gnd
+    sky, gnd, both
 };
+
+inline bool canHitHeight(Height targetHeight, bool canHitGnd, bool canHitSky) {
+    return (targetHeight == both && (canHitGnd || canHitSky)) ||
+           (targetHeight == gnd  && canHitGnd) ||
+           (targetHeight == sky  && canHitSky);
+}
 
 enum class UnitState {
     Moving,   // 前進索敵中
@@ -201,7 +206,10 @@ struct Projectile {
     SDL_FRect rect;
     bool isGood;
     int atk;
-    float speed;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float angle = 0.0f;        // 飛行方向角度（弧度），之後換貼圖可直接用來旋轉
+    Uint64 spawnTime = 0;      // 生成時間 (ms)，預留給飛行特效／動畫使用
     float traveled = 0.0f;
     float splashRadius;
     float maxDistance;
@@ -232,15 +240,18 @@ public:
     float frontX()  const { return isGood ? (rect.x + rect.w) : rect.x; }
     bool isDead()   const { return currentHp <= 0; }
     float centerX() const { return rect.x + rect.w * 0.5f; }
+    float centerY() const { return rect.y + rect.h * 0.5f; }
     virtual void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now)=0;
     virtual void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const {}
+    virtual bool removeWhenDead() const { return true; }
+    virtual bool isCapturable() const { return false; }
+    virtual void captureBy(bool newIsGood) {}
     void takeDamage(int dmg, Uint64 now) {
         currentHp = max(0, currentHp - dmg);
         hurtFlashUntil = now + 90;
     }
     bool canTargetHeight(Height targetHeight) const {
-        return (targetHeight == gnd && basic_stats.canHitGnd) ||
-               (targetHeight == sky && basic_stats.canHitSky);
+        return canHitHeight(targetHeight, basic_stats.canHitGnd, basic_stats.canHitSky);
     }
 };
 int applyDamageZone(float zoneLeft, float zoneRight, float refX,int atk, bool isAoE, bool canHitGnd, bool canHitSky,vector<Unit*>& targets, Uint64 now);
@@ -279,20 +290,88 @@ public:
     Archer(STATS st, bool isG, float projSpd = 400.0f, float splash = 0.0f): Unit(st, isG), projSpeed(projSpd), splashRadius(splash) {}
     
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
-            attackEffectUntil = now + 120;
-            Projectile* p = new Projectile();
-            p->id = generateId();
-            p->isGood = isGood;
-            p->rect = {isGood ? frontX() : (frontX() - 14.0f),rect.y + rect.h * 0.4f,14.0f,8.0f};
-            p->atk = basic_stats.atk;
-            p->speed = isGood ? projSpeed : -projSpeed;
-            p->maxDistance = basic_stats.triggerRange + 80.0f;
-            p->splashRadius = splashRadius;
-            p->isAoE = basic_stats.isAoE;
-            p->canHitGnd = basic_stats.canHitGnd;
-            p->canHitSky = basic_stats.canHitSky;
-            projectiles.push_back(p);
+        attackEffectUntil = now + 120;
+
+        float startX = isGood ? frontX() : (frontX() - 14.0f);
+        float startY = rect.y + rect.h * 0.4f;
+        float originX = startX + 7.0f;
+        float originY = startY + 4.0f;
+
+        // 挑一個最近、且高度打得到的目標（同時支援空對空、空對地、地對空）
+        const Unit* chosen = nullptr;
+        float bestDist = 0.0f;
+        for (const auto& t : targets) {
+            if (t->isDead() || !canTargetHeight(t->basic_stats.height)) continue;
+            bool inFront = isGood ? (t->centerX() >= originX)
+                                  : (t->centerX() <= originX);
+            if (!inFront) continue;
+            float distX = isGood ? (t->centerX() - originX) : (originX - t->centerX());
+            if (!chosen || distX < bestDist) {
+                chosen = t;
+                bestDist = distX;
+            }
         }
+
+        float vx = isGood ? projSpeed : -projSpeed;
+        float vy = 0.0f;
+        float maxDist = basic_stats.triggerRange + 120.0f;
+        if (chosen) {
+            float dx = chosen->centerX() - originX;
+            float dy = chosen->centerY() - originY;
+            float len = std::sqrt(dx * dx + dy * dy);
+            if (len > 0.001f) {
+                vx = (dx / len) * projSpeed;
+                vy = (dy / len) * projSpeed;
+                maxDist = std::max(maxDist, len + 120.0f);
+            }
+        }
+
+        Projectile* p = new Projectile();
+        p->id = generateId();
+        p->isGood = isGood;
+        p->rect = {startX, startY, 14.0f, 8.0f};
+        p->atk = basic_stats.atk;
+        p->vx = vx;
+        p->vy = vy;
+        p->angle = std::atan2(vy, vx);
+        p->spawnTime = now;
+        p->maxDistance = maxDist;
+        p->splashRadius = splashRadius;
+        p->isAoE = basic_stats.isAoE;
+        p->canHitGnd = basic_stats.canHitGnd;
+        p->canHitSky = basic_stats.canHitSky;
+        projectiles.push_back(p);
+    }
+};
+
+class Tower : public Unit {
+public:
+    bool capturable;
+    SDL_Color allyColor;
+    SDL_Color enemyColor;
+
+    Tower(STATS st, bool isG, bool canCapture, SDL_Color aColor, SDL_Color eColor)
+        : Unit(st, isG), capturable(canCapture), allyColor(aColor), enemyColor(eColor) {
+        color = isGood ? allyColor : enemyColor;
+    }
+
+    // 塔目前只能受傷害，不主動攻擊
+    void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {}
+
+    // 死亡後不刪除，保留在場上
+    bool removeWhenDead() const override { return false; }
+
+    // 是否可被佔領
+    bool isCapturable() const override { return capturable; }
+
+    // 被另一陣營佔領：切換陣營、回滿血、更新顏色
+    void captureBy(bool newIsGood) override {
+        isGood = newIsGood;
+        currentHp = basic_stats.maxHp;
+        color = isGood ? allyColor : enemyColor;
+        state = UnitState::Moving;
+        hurtFlashUntil = 0;
+    }
 };
 struct TargetCandidate {
     Unit* unit;
@@ -312,9 +391,7 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX,int atk, bool is
     for (auto& t : targets) {
         if (t->isDead()) continue;
 
-        bool heightOk = (t->basic_stats.height == gnd && canHitGnd) ||
-                        (t->basic_stats.height == sky && canHitSky);
-        if (!heightOk) continue;
+        if (!canHitHeight(t->basic_stats.height, canHitGnd, canHitSky)) continue;
 
         float tLeft = t->rect.x;
         float tRight = t->rect.x + t->rect.w;
@@ -378,7 +455,7 @@ void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile
                     u->rect.x += u->basic_stats.speed * (u->isGood ? 1.0f : -1.0f) * dt;
                 }
                 break;
-
+                
             case UnitState::Windup:
                 if (now - u->stateStartTime >= u->basic_stats.windupMs) {
                     u->releaseAttack(targets, projectiles, now);
@@ -386,7 +463,7 @@ void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile
                     u->stateStartTime = now;
                 }
                 break;
-
+                
             case UnitState::Cooldown:
                 if (now - u->stateStartTime >= u->basic_stats.cooldownMs) {
                     if (hasEnemyInTriggerRange(u, targets)) {
@@ -405,11 +482,13 @@ void updateProjectiles(vector<Projectile*>& projectiles, vector<Unit*>& targets,
     for (auto& p : projectiles) {
         if (p->expired) continue;
 
-        float step = p->speed * dt;
-        p->rect.x += step;
-        p->traveled += std::abs(step);
+        float dx = p->vx * dt;
+        float dy = p->vy * dt;
+        p->rect.x += dx;
+        p->rect.y += dy;
+        p->traveled += sqrt(dx * dx + dy * dy);
 
-        if (p->traveled >= p->maxDistance) {
+        if (p->traveled >= p->maxDistance || p->rect.y > 500.0f) {
             p->expired = true;
             continue;
         }
@@ -418,11 +497,9 @@ void updateProjectiles(vector<Projectile*>& projectiles, vector<Unit*>& targets,
         for (const auto& t : targets) {
             if (t->isDead()) continue;
 
-            bool heightOk = (t->basic_stats.height == gnd && p->canHitGnd) ||
-                            (t->basic_stats.height == sky && p->canHitSky);
-            if (!heightOk) continue;
+            if (!canHitHeight(t->basic_stats.height, p->canHitGnd, p->canHitSky)) continue;
 
-            if (p->rect.x <= t->rect.x + t->rect.w && p->rect.x + p->rect.w >= t->rect.x) {
+            if (SDL_HasRectIntersectionFloat(&p->rect, &t->rect)) {
                 hasCollided = true;
                 break;
             }
@@ -481,6 +558,9 @@ void renderUnit(SDL_Renderer* renderer, const Unit* u, const SDL_FRect& camera, 
         // ---- 沒有圖片：畫色塊（原本的做法） ----
         if (now < u->hurtFlashUntil) {
             SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        } else if (u->isDead()) {
+            // 死亡但保留的物件（例如塔）：變暗顯示，等待佔領
+            SDL_SetRenderDrawColor(renderer, bodyColor.r / 3, bodyColor.g / 3, bodyColor.b / 3, 255);
         } else {
             SDL_SetRenderDrawColor(renderer, bodyColor.r, bodyColor.g, bodyColor.b, bodyColor.a);
         }
@@ -558,6 +638,35 @@ SDL_Texture* loadSprite(SDL_Renderer* renderer, const char* fileName, int target
     return tex;
 }
 
+enum class UnitKind {
+    Melee,
+    Archer
+};
+
+struct UnitSlot {
+    UnitKind kind;
+    STATS stats;
+    SDL_Color allyColor;
+    SDL_Color enemyColor;
+    float w = 40.0f;
+    float h = 60.0f;
+    float hitOffset = 0.0f;     // Melee 用
+    float hitLength = 35.0f;    // Melee 用
+    float projSpeed = 450.0f;   // Archer 用
+    float splashRadius = 0.0f;  // Archer 用
+    SDL_Texture* sprite = nullptr; // 目前只給我方 1、2 號用，之後可再擴充
+};
+
+struct TowerSlot {
+    STATS stats;
+    SDL_Color allyColor;
+    SDL_Color enemyColor;
+    float w = 80.0f;
+    float h = 160.0f;
+    bool capturable = true;
+    SDL_Texture* sprite = nullptr;
+};
+
 struct AppState {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -566,27 +675,40 @@ struct AppState {
     const float SCREEN_H = 800.0f;
     const float WORLD_W  = 2400.0f;
     const float WORLD_H  = 600.0f;
+    const float gnd_y    = 440.0f;
+    const float sky_y    = 260.0f;
 
     SDL_FRect camera = {0, 0, 800, 600};
     float cameraSpeed = 500.0f;
 
-    // ---- 4 個召喚按鈕，每個按鈕對應一種角色 ----
-    static const int SLOT_COUNT = 4;
+    // ---- 4 個召喚按鈕（只對應前 4 隻地面角色） ----
+    static const int BTN_COUNT = 4;
     //                                       x     y    w     h   冷卻(ms)
-    button summonBtns[SLOT_COUNT] = { button( 20, 20, 90, 60, 1500),    // 1. 近戰單點
-                                      button(120, 20, 90, 60, 3000),    // 2. 近戰範圍
-                                      button(220, 20, 90, 60, 2500),    // 3. 遠戰單點
-                                      button(320, 20, 90, 60, 4500) };  // 4. 遠戰範圍
-    STATS slotStats[SLOT_COUNT] = {
-        // maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height
-        {150, 35, true, false, false,  30.0f, 250,  600, 150.0f, gnd}, // 1. 近戰單點
-        {220, 45, true, false, true,   40.0f, 500, 1200, 110.0f, gnd}, // 2. 近戰範圍
-        { 80, 25, true, true,  false, 320.0f, 300,  800, 120.0f, gnd}, // 3. 遠戰單點
-        { 70, 50, true, true,  true,  380.0f, 600, 1500, 100.0f, gnd}, // 4. 遠戰範圍
+    button summonBtns[BTN_COUNT] = { button( 20, 20, 90, 60, 1500),    // 1. 地面近戰單點
+                                     button(120, 20, 90, 60, 3000),    // 2. 地面近戰範圍
+                                     button(220, 20, 90, 60, 2500),    // 3. 地面遠戰單點
+                                     button(320, 20, 90, 60, 4500) };  // 4. 地面遠戰範圍
+
+    // ---- 統一的單位定義表：我方與敵方共用 ----
+    static const int SLOT_COUNT = 7;
+    UnitSlot unitSlots[SLOT_COUNT] = {
+        // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },   allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
+        { UnitKind::Melee,  { 150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f, 0.0f,  35.0f,   0.0f,  0.0f }, // 0: 地面近戰單點
+        { UnitKind::Melee,  { 220, 45, true,  false, true,   40.0f, 500, 1200, 110.0f, gnd }, {255,  60,  60, 255}, { 60, 150, 200, 255}, 40.f, 60.f, 0.0f,  55.0f,   0.0f,  0.0f }, // 1: 地面近戰範圍
+        { UnitKind::Archer, {  80, 25, true,  true, false, 320.0f, 300,  800, 120.0f, gnd }, {255, 170,  60, 255}, { 90, 210, 230, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f,  0.0f }, // 2: 地面遠戰單點
+        { UnitKind::Archer, {  70, 50, true,  false, true,  380.0f, 600, 1500, 100.0f, gnd }, {200,  90, 255, 255}, {140, 120, 255, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f, 65.0f }, // 3: 地面遠戰範圍
+        { UnitKind::Melee,  { 130, 30, false, true,  false,  30.0f, 250,  600, 150.0f, sky }, {100, 220, 255, 255}, {255, 130, 180, 255}, 40.f, 60.f, 0.0f,  35.0f,   0.0f,  0.0f }, // 4: 空中近戰單點 (5 / B)
+        { UnitKind::Archer, {  80, 25, true,  true,  false, 320.0f, 300,  800, 120.0f, sky }, {160, 255, 140, 255}, {255, 190,  90, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f,  0.0f }, // 5: 空中遠戰單點 (6 / N，可對空對地)
+        { UnitKind::Archer, {  75, 45, false,  true, true,  360.0f, 600, 1500, 105.0f, sky }, {255, 120, 200, 255}, {255, 140,  70, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f, 70.0f }, // 6: 空中遠戰範圍 (7 / V，僅對地)
     };
-    SDL_Color slotColor[SLOT_COUNT] = { {255, 60, 60, 255}, {255, 60, 60, 255},
-                                        {255, 170, 60, 255}, {200, 90, 255, 255} };
-    SDL_Texture* slotSprite[SLOT_COUNT] = { nullptr, nullptr, nullptr, nullptr };   // 1、2 號在 AppInit 載入圖片
+
+    // ---- 塔的定義表：我方與敵方共用同一個 class Tower（靠 isGood 區分） ----
+    static const int TOWER_SLOT_COUNT = 2;
+    TowerSlot towerSlots[TOWER_SLOT_COUNT] = {
+        // { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height }, allyColor,          enemyColor,         w,    h,     capturable
+        { {  600, 0, false, false, false, 0.0f, 0, 0, 0.0f, both }, { 80, 160, 255, 255}, {200,  70,  70, 255}, 70.f, 150.f, true  }, // 0: 小塔（前哨塔，可佔領）
+        { { 1200, 0, false, false, false, 0.0f, 0, 0, 0.0f, both }, { 50, 120, 230, 255}, {170,  40,  40, 255}, 90.f, 190.f, false }, // 1: 主塔（基地塔，不可佔領）
+    };
 
     SDL_FRect ground = {0, 500, WORLD_W+SCREEN_W, 100};
     vector<Unit*> ally;
@@ -597,24 +719,103 @@ struct AppState {
     Uint64 last = 0;
 };
 
-// 按下第 i 個召喚按鈕（滑鼠點或按數字鍵都會呼叫這裡）
+// 找出某陣營中「最靠近敵方」的存活塔，回傳新單位出生的世界 X 座標
+float getSpawnX(const AppState* state, bool isGood, float unitW) {
+    const vector<Unit*>& list = isGood ? state->ally : state->enemy;
+    const Tower* frontTower = nullptr;
+
+    for (const auto* u : list) {
+        const auto* tower = dynamic_cast<const Tower*>(u);
+        if (!tower || tower->isDead()) continue;
+
+        if (!frontTower) {
+            frontTower = tower;
+        } else if (isGood && tower->centerX() > frontTower->centerX()) {
+            frontTower = tower; // 我方越往右越靠近敵方
+        } else if (!isGood && tower->centerX() < frontTower->centerX()) {
+            frontTower = tower; // 敵方越往左越靠近我方
+        }
+    }
+
+    if (frontTower) {
+        return frontTower->centerX() - unitW * 0.5f;
+    }
+    return isGood ? 50.0f : 2600.0f;
+}
+
+// 統一的召喚函式：指定 slot 編號與陣營 (isGood = true 為我方, false 為敵方)
+Unit* spawnUnit(AppState* state, int slotIdx, bool isGood) {
+    if (slotIdx < 0 || slotIdx >= AppState::SLOT_COUNT) return nullptr;
+    const UnitSlot& slot = state->unitSlots[slotIdx];
+
+    Unit* u = nullptr;
+    if (slot.kind == UnitKind::Melee) {
+        u = new Melee(slot.stats, isGood, slot.hitOffset, slot.hitLength);
+    } else {
+        u = new Archer(slot.stats, isGood, slot.projSpeed, slot.splashRadius);
+    }
+
+    float spawnX = getSpawnX(state, isGood, slot.w);
+    float spawnY = (slot.stats.height == sky) ? state->sky_y : state->gnd_y;
+    u->rect   = {spawnX, spawnY, slot.w, slot.h};
+    u->sprite = isGood ? slot.sprite : nullptr;   // 先不考慮敵方照片角色
+    u->color  = isGood ? slot.allyColor : slot.enemyColor;
+
+    if (isGood) state->ally.push_back(u);
+    else        state->enemy.push_back(u);
+    return u;
+}
+
+// 統一的建塔函式：指定 TowerSlot 編號、世界 x 座標與陣營 (isGood = true 為我方, false 為敵方)
+Tower* spawnTower(AppState* state, int slotIdx, float x, bool isGood) {
+    if (slotIdx < 0 || slotIdx >= AppState::TOWER_SLOT_COUNT) return nullptr;
+    const TowerSlot& slot = state->towerSlots[slotIdx];
+
+    Tower* t = new Tower(slot.stats, isGood, slot.capturable, slot.allyColor, slot.enemyColor);
+    // 地板上緣是 ground.y (500.0f)，讓塔底貼齊地板
+    t->rect   = { x, state->ground.y - slot.h, slot.w, slot.h };
+    t->sprite = slot.sprite;
+
+    if (isGood) state->ally.push_back(t);
+    else        state->enemy.push_back(t);
+    return t;
+}
+
+// 把 fromList 裡「可佔領且已死亡」的單位抽出來，轉陣營後放進 out（不 delete）
+void extractCaptured(vector<Unit*>& fromList, bool newIsGood, vector<Unit*>& out) {
+    vector<Unit*> remaining;
+    for (Unit* u : fromList) {
+        if (u->isCapturable() && u->isDead()) {
+            u->captureBy(newIsGood);
+            out.push_back(u); // 移到暫存清單，等一下加進新陣營
+        } else {
+            remaining.push_back(u); // 繼續留在原本的陣營
+        }
+    }
+    fromList = remaining;
+}
+
+// 處理可佔領小塔被打爆後的陣營轉換（誰打爆就變成誰的塔，不 delete）
+void handleTowerCaptures(AppState* state) {
+    vector<Unit*> toAlly;
+    vector<Unit*> toEnemy;
+
+    extractCaptured(state->enemy, true,  toAlly);
+    extractCaptured(state->ally,  false, toEnemy);
+
+    for (Unit* u : toAlly)  state->ally.push_back(u);
+    for (Unit* u : toEnemy) state->enemy.push_back(u);
+}
+
+// 按下第 i 個召喚按鈕（滑鼠點或按數字鍵 1~4 都會呼叫這裡，有冷卻）
 void trySummon(AppState* state, int i) {
+    if (i < 0 || i >= AppState::BTN_COUNT) return;
     Uint64 now = SDL_GetTicks();
     button& btn = state->summonBtns[i];
     if (!btn.isReady(now)) return;          // 還在冷卻 → 不能召喚
     btn.startCooldown(now);
 
-    Unit* u = nullptr;
-    switch (i) {
-        case 0: u = new Melee(state->slotStats[i], true, 0.0f, 35.0f);    break;
-        case 1: u = new Melee(state->slotStats[i], true, 0.0f, 55.0f);    break;
-        case 2: u = new Archer(state->slotStats[i], true, 450.0f, 0.0f);  break;
-        case 3: u = new Archer(state->slotStats[i], true, 320.0f, 65.0f); break;
-    }
-    u->rect   = {50.0f, 440.0f, 40.0f, 60.0f};
-    u->sprite = state->slotSprite[i];        // 1、2 號有圖片，3、4 號是 nullptr
-    u->color  = state->slotColor[i];
-    state->ally.push_back(u);
+    spawnUnit(state, i, true);
 }
 
 // Initialization
@@ -633,8 +834,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     state->last = SDL_GetTicks();
 
     // 載入角色圖片：按鈕 1、2 的角色
-    state->slotSprite[0] = loadSprite(state->renderer, "ally1.png");
-    state->slotSprite[1] = loadSprite(state->renderer, "ally2.png");
+    state->unitSlots[0].sprite = loadSprite(state->renderer, "ally1.png");
+    state->unitSlots[1].sprite = loadSprite(state->renderer, "ally2.png");
+
+    // 放置測試用的我方／敵方塔（共用同一個 class Tower，靠 isGood 區分）
+    spawnTower(state, 1,   20.0f, true);   // 我方主塔
+    spawnTower(state, 0, 1100.0f, false);  // 敵方前哨塔（打爆後保留不刪除）
+    spawnTower(state, 1, 2200.0f, false);  // 敵方主塔
 
     return SDL_APP_CONTINUE;
 }
@@ -646,31 +852,27 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     if (event->type == SDL_EVENT_QUIT)
         return SDL_APP_SUCCESS;
 
-    // 數字鍵 1~4 → 跟點按鈕一樣（也有冷卻）
+    // 數字鍵 1~4 → 跟點按鈕一樣（也有冷卻）；5~7 → 我方空中單位
     if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
         if (event->key.scancode == SDL_SCANCODE_1) trySummon(state, 0);
         if (event->key.scancode == SDL_SCANCODE_2) trySummon(state, 1);
         if (event->key.scancode == SDL_SCANCODE_3) trySummon(state, 2);
         if (event->key.scancode == SDL_SCANCODE_4) trySummon(state, 3);
+        if (event->key.scancode == SDL_SCANCODE_5) spawnUnit(state, 4, true);  // 我方空中近戰
+        if (event->key.scancode == SDL_SCANCODE_6) spawnUnit(state, 5, true);  // 我方空中遠戰單點
+        if (event->key.scancode == SDL_SCANCODE_7) spawnUnit(state, 6, true);  // 我方空中遠戰範圍（僅對地）
+
+        // 敵方單位（共用同一個 unitSlots）
+        if (event->key.scancode == SDL_SCANCODE_SPACE) spawnUnit(state, 2, false); // 敵方地面遠戰單點
+        if (event->key.scancode == SDL_SCANCODE_M)     spawnUnit(state, 3, false); // 敵方地面遠戰範圍
+        if (event->key.scancode == SDL_SCANCODE_B)     spawnUnit(state, 4, false); // 敵方空中近戰
+        if (event->key.scancode == SDL_SCANCODE_N)     spawnUnit(state, 5, false); // 敵方空中遠戰單點
+        if (event->key.scancode == SDL_SCANCODE_V)     spawnUnit(state, 6, false); // 敵方空中遠戰範圍（僅對地）
     }
 
     // 滑鼠點按鈕
-    for (int i = 0; i < AppState::SLOT_COUNT; ++i) {
+    for (int i = 0; i < AppState::BTN_COUNT; ++i) {
         if (state->summonBtns[i].pressed(event)) trySummon(state, i);
-    }
-
-    // 【修正 3】空白鍵召喚敵方單位，速度填正數 140.0f (方向由 isGood=false 控制)
-    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_SPACE && !event->key.repeat) {
-        STATS st = {140, 20, true, false, false, 30.0f, 250, 700, 140.0f, gnd};
-        Unit* newUnit1 = new Melee(st, false, 0.0f, 35.0f);
-        newUnit1->rect = {2600.0f, 440.0f, 40.0f, 60.0f};
-        state->enemy.push_back(newUnit1);
-    }
-    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode == SDL_SCANCODE_M && !event->key.repeat) {
-        STATS st = {1400, 20, true, false, false, 30.0f, 250, 700, 140.0f, gnd};
-        Unit* newUnit1 = new Melee(st, false, 0.0f, 35.0f);
-        newUnit1->rect = {2600.0f, 440.0f, 40.0f, 60.0f};
-        state->enemy.push_back(newUnit1);
     }
 
     return SDL_APP_CONTINUE;
@@ -698,11 +900,14 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     updateProjectiles(state->allyProjectiles, state->enemy, dt, now);
     updateProjectiles(state->enemyProjectiles, state->ally, dt, now);
 
+    // 可佔領小塔被打爆時轉換陣營（主塔不可佔領，維持死亡保留）
+    handleTowerCaptures(state);
+
     // 【修正 5】統一清除死亡單位、超出地圖邊界單位與過期子彈（記得 delete 避免記憶體洩漏）
     state->ally.erase(
         std::remove_if(state->ally.begin(), state->ally.end(),
             [state](Unit* u) {
-                if (u->isDead() || u->rect.x > state->WORLD_W) { delete u; return true; }
+                if ((u->isDead() && u->removeWhenDead()) || u->rect.x > state->WORLD_W) { delete u; return true; }
                 return false;
             }),
         state->ally.end()
@@ -711,7 +916,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     state->enemy.erase(
         std::remove_if(state->enemy.begin(), state->enemy.end(),
             [](Unit* u) {
-                if (u->isDead() || (u->rect.x + u->rect.w) < 0.0f) { delete u; return true; }
+                if ((u->isDead() && u->removeWhenDead()) || (u->rect.x + u->rect.w) < 0.0f) { delete u; return true; }
                 return false;
             }),
         state->enemy.end()
@@ -758,7 +963,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         renderUnit(renderer, u, state->camera, now, u->color);
     }
     for (const auto& u : state->enemy) {
-        renderUnit(renderer, u, state->camera, now, {60, 180, 220, 255});
+        renderUnit(renderer, u, state->camera, now, u->color);
     }
 
     // 【修正 6】繪製飛行中的投射物
@@ -774,8 +979,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     }
 
     // UI 按鈕
-    for (int i = 0; i < AppState::SLOT_COUNT; ++i) {
-        state->summonBtns[i].render(renderer, now, state->slotSprite[i], state->slotColor[i], i + 1);
+    for (int i = 0; i < AppState::BTN_COUNT; ++i) {
+        const UnitSlot& slot = state->unitSlots[i];
+        state->summonBtns[i].render(renderer, now, slot.sprite, slot.allyColor, i + 1);
     }
 
     SDL_RenderPresent(renderer);
@@ -792,8 +998,11 @@ void SDL_AppQuit(void* appstate, SDL_AppResult result) {
         for (auto* p : state->allyProjectiles)  delete p;
         for (auto* p : state->enemyProjectiles) delete p;
         // 貼圖屬於 renderer，要在 renderer 之前釋放
-        for (auto* tex : state->slotSprite) {
-            if (tex) SDL_DestroyTexture(tex);
+        for (auto& slot : state->unitSlots) {
+            if (slot.sprite) SDL_DestroyTexture(slot.sprite);
+        }
+        for (auto& slot : state->towerSlots) {
+            if (slot.sprite) SDL_DestroyTexture(slot.sprite);
         }
         if (state->renderer) SDL_DestroyRenderer(state->renderer);
         if (state->window)   SDL_DestroyWindow(state->window);
