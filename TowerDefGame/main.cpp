@@ -140,7 +140,7 @@ private:
     SDL_FRect background = {0, 0, 0, 0};
 
 public:
-    static constexpr float HEIGHT = 200.0f;   // 下方 UI 的高度
+    static constexpr float HEIGHT = 220.0f;   // 下方 UI 的高度
 
     GameUI(const ButtonSlot* slots, int count);
     ~GameUI();
@@ -655,8 +655,9 @@ struct AppState {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
 
-    float SCREEN_W = 1200.0f;   // 視窗模式的大小；實際大小由 updateLayout 更新
-    float SCREEN_H = 800.0f;
+    // 所有座標都以「高 1080」的畫面來設計，SDL 會自動縮放到實際的螢幕大小
+    float SCREEN_W = 1920.0f;         // 依照螢幕的長寬比，由 updateLayout 更新
+    const float SCREEN_H = 1080.0f;
     const float WORLD_W  = 2400.0f;
     const float WORLD_H  = 600.0f;
     const float gnd_y    = 440.0f;
@@ -666,7 +667,9 @@ struct AppState {
     float cameraSpeed = 500.0f;
 
     // ================= 可調整的數值 =================
-    static const bool FULLSCREEN = true;   // false = 1200x800 視窗，用中斷點除錯時比較方便
+    static const bool FULLSCREEN = true;   // false = 1200x675 視窗，用中斷點除錯時比較方便
+    float worldZoom = 2.0f;                // 戰場的放大倍數（不影響下方 UI）
+    float groundVisible = 40.0f;           // UI 上方露出多少地板（放大前的高度）
     static const int BTN_COUNT = 9;        // 召喚按鈕的數量，2 ~ 9
     static_assert(BTN_COUNT >= 2 && BTN_COUNT <= 9, "BTN_COUNT must be 2 ~ 9");
 
@@ -825,13 +828,17 @@ void handleTowerCaptures(AppState* state) {
 void updateLayout(AppState* state) {
     int w = 0, h = 0;
     SDL_GetRenderOutputSize(state->renderer, &w, &h);
-    state->SCREEN_W = (float)w;
-    state->SCREEN_H = (float)h;
+    if (w <= 0 || h <= 0) return;
 
-    state->camera.w = state->SCREEN_W;
-    state->camera.h = state->SCREEN_H - GameUI::HEIGHT;
-    // 讓地板底部剛好貼齊 UI 上緣。螢幕越高，上方看到的天空越多，東西大小不變
-    state->camera.y = state->WORLD_H - state->camera.h;
+    // 畫面高度固定當作 1080，寬度跟著螢幕比例，所以不同大小的螢幕看到的上下比例都一樣
+    state->SCREEN_W = SDL_roundf(state->SCREEN_H * w / h);
+    SDL_SetRenderLogicalPresentation(state->renderer, (int)state->SCREEN_W, (int)state->SCREEN_H,
+                                     SDL_LOGICAL_PRESENTATION_STRETCH);
+
+    // 戰場放大後，攝影機看到的世界範圍會變小，所以要除以倍數
+    state->camera.w = state->SCREEN_W / state->worldZoom;
+    state->camera.h = (state->SCREEN_H - GameUI::HEIGHT) / state->worldZoom;
+    state->camera.y = state->ground.y + state->groundVisible - state->camera.h;
     state->ground.w = state->WORLD_W + state->SCREEN_W;
 
     state->ui.layout(state->SCREEN_W, state->SCREEN_H);
@@ -864,8 +871,12 @@ bool Button::contains(float x, float y) const {
 }
 
 bool Button::isHovered() const {
+    SDL_Window* window = SDL_GetMouseFocus();   // 滑鼠不在遊戲視窗上時是 nullptr
+    if (!window) return false;
     float mx, my;
     SDL_GetMouseState(&mx, &my);
+    // 滑鼠座標是視窗的實際像素，要換算成高 1080 的畫面座標
+    SDL_RenderCoordinatesFromWindow(SDL_GetRenderer(window), mx, my, &mx, &my);
     return contains(mx, my);
 }
 
@@ -918,7 +929,7 @@ void SummonButton::render(SDL_Renderer* renderer, const AppState* state, Uint64 
         SDL_SetTextureColorMod(unit.sprite, 255, 255, 255);   // 戰場上的角色用同一張貼圖，要還原
     } else {
         float k = usable ? 1.0f : 0.5f;
-        SDL_FRect box = { iconArea.x + iconArea.w * 0.5f - 14.0f, rect.y + 20.0f, 28.0f, 44.0f };
+        SDL_FRect box = { iconArea.x + iconArea.w * 0.5f - 16.0f, rect.y + 22.0f, 32.0f, 50.0f };
         SDL_SetRenderDrawColor(renderer, (Uint8)(unit.allyColor.r * k), (Uint8)(unit.allyColor.g * k), (Uint8)(unit.allyColor.b * k), 255);
         SDL_RenderFillRect(renderer, &box);
     }
@@ -1004,26 +1015,28 @@ GameUI::~GameUI() {
 }
 
 void GameUI::layout(float screenW, float screenH) {
-    const float GAP = 15.0f, MONEY_W = 190.0f, BTN_H = 84.0f;
+    const float GAP = 15.0f, MONEY_GAP = 20.0f, MONEY_W = 215.0f;
+    const float BTN_MAX_W = 170.0f, BTN_H = 95.0f;
     int count = (int)summonBtns.size();
     background = { 0, screenH - HEIGHT, screenW, HEIGHT };
     float top = background.y + 10.0f;
 
-    // 左右各保留一個金錢欄位的寬度，按鈕置中後才不會重疊；放不下時按鈕會變窄
-    float available = screenW - 2.0f * (MONEY_W + GAP * 2.0f);
-    float btnW   = min(150.0f, (available - GAP * (count - 1)) / count);
-    float totalW = btnW * count + GAP * (count - 1);
+    // 角色按鈕和金錢當作同一組，一起置中；螢幕太窄放不下時，按鈕會變窄
+    float available = screenW - GAP * 2.0f - MONEY_GAP - MONEY_W;
+    float btnW   = min(BTN_MAX_W, (available - GAP * (count - 1)) / count);
+    float btnsW  = btnW * count + GAP * (count - 1);
+    float totalW = btnsW + MONEY_GAP + MONEY_W;
     float startX = (screenW - totalW) * 0.5f;
 
     for (int i = 0; i < count; i++) {
         float x = startX + i * (btnW + GAP);
         summonBtns[i]->setRect({ x, top, btnW, BTN_H });
-        upgradeBtns[i]->setRect({ x, top + 96.0f, btnW, 36.0f });
+        upgradeBtns[i]->setRect({ x, top + 107.0f, btnW, 40.0f });
     }
-    moneyPanel->setRect({ screenW - MONEY_W - GAP, top, MONEY_W, BTN_H });
+    moneyPanel->setRect({ startX + btnsW + MONEY_GAP, top, MONEY_W, BTN_H });
 
     float infoW = max(totalW, 810.0f);
-    infoPanel->setRect({ (screenW - infoW) * 0.5f, top + 92.0f, infoW, 90.0f });
+    infoPanel->setRect({ (screenW - infoW) * 0.5f, top + 103.0f, infoW, 100.0f });
 }
 
 void GameUI::handleEvent(AppState* state, const SDL_Event* event) {
@@ -1053,7 +1066,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     auto* state = new AppState();
     *appstate = state;
 
-    if (!SDL_CreateWindowAndRenderer("Summon & Scroll Camera", (int)state->SCREEN_W, (int)state->SCREEN_H, AppState::FULLSCREEN ? SDL_WINDOW_FULLSCREEN : 0, &state->window, &state->renderer)) {
+    if (!SDL_CreateWindowAndRenderer("Summon & Scroll Camera", 1200, 675, AppState::FULLSCREEN ? SDL_WINDOW_FULLSCREEN : 0, &state->window, &state->renderer)) {
         return SDL_APP_FAILURE;
     }
     SDL_SetRenderDrawBlendMode(state->renderer, SDL_BLENDMODE_BLEND);
@@ -1087,6 +1100,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
         updateLayout(state);
 
+    SDL_ConvertEventToRenderCoordinates(state->renderer, event);   // 滑鼠事件的座標也要換算
     state->ui.handleEvent(state, event);
 
     // 測試用快捷鍵：SPACE/M/B/N/V 召喚敵方單位
@@ -1170,6 +1184,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     SDL_SetRenderDrawColor(renderer, 30, 30, 40, 255);
     SDL_RenderClear(renderer);
 
+    // ---- 戰場：SDL_SetRenderScale 之後畫的東西，位置和大小都會放大 ----
+    SDL_SetRenderScale(renderer, state->worldZoom, state->worldZoom);
+
     // 背景參考柱子
     SDL_SetRenderDrawColor(renderer, 70, 70, 90, 255);
     for (float x = 100.0f; x < state->WORLD_W; x += 200.0f) {
@@ -1203,6 +1220,8 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         SDL_RenderFillRect(renderer, &pScreen);
     }
 
+    // ---- UI 不放大 ----
+    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
     state->ui.render(renderer, state, now);
 
     SDL_RenderPresent(renderer);
