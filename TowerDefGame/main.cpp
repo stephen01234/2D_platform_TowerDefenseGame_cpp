@@ -1,16 +1,19 @@
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <SDL3_ttf/SDL_ttf.h>
 #include <vector>
 #include <algorithm>
 #include <random>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <cstdarg>
+#include <string>
 
 using namespace std;
 
-// 【修正 1】補上全域唯一 ID 產生器
+// 全域唯一 ID 產生器
 int generateId() {
     static int nextId = 1;
     return nextId++;
@@ -19,159 +22,224 @@ int generateId() {
 // 把貼圖等比例縮放，置中畫進 area 這個框裡（不會變形）
 void drawTextureFit(SDL_Renderer* renderer, SDL_Texture* tex, const SDL_FRect& area) {
     float tw, th;
-    SDL_GetTextureSize(tex, &tw, &th);                       // 取得貼圖原始寬高
-    float scale = std::min(area.w / tw, area.h / th);        // 取「比較小」的縮放比例，才塞得進框
+    SDL_GetTextureSize(tex, &tw, &th);
+    float scale = std::min(area.w / tw, area.h / th);
     SDL_FRect dst = { area.x + (area.w - tw * scale) * 0.5f,
                       area.y + (area.h - th * scale) * 0.5f,
                       tw * scale, th * scale };
-    SDL_RenderTexture(renderer, tex, nullptr, &dst);         // nullptr = 使用整張圖
+    SDL_RenderTexture(renderer, tex, nullptr, &dst);
+}
+
+// 在「exe 旁邊 → 工作資料夾 → main.cpp 旁邊」依序找檔案，回傳第一個找得到的路徑（Mac 與 Windows 皆通用）
+string findAssetPath(const char* folder, const char* fileName) {
+    string tail = string(folder) + "/" + fileName;
+    const char* base = SDL_GetBasePath();
+    string source = __FILE__;
+    size_t slash = source.find_last_of("/\\");
+    vector<string> candidates;
+    candidates.push_back((base ? base : "") + tail);
+    candidates.push_back(tail);
+    if (slash != string::npos)
+        candidates.push_back(source.substr(0, slash + 1) + tail);
+    for (const string& path : candidates) {
+        if (SDL_GetPathInfo(path.c_str(), nullptr)) return path;
+    }
+    return "";
 }
 
 // =====================================================================
-// button：可點擊、有冷卻時間的召喚按鈕
-//
-//   外觀（一個按鈕由下往上疊 5 層，後畫的蓋住先畫的）：
-//
-//     ┌──────────────────────────┐
-//     │1 ← 按鍵編號               │  第 4 層：文字
-//     │███████████░░░░░░░░░░░░░░ │  第 1 層：暗色底（░）
-//     │████ 角色圖 ███░░░░░░░░░░ │  第 2 層：進度條（█），由左往右長
-//     │███████████░░░░░░░░  1.2  │  第 3 層：角色圖示；右下角剩餘秒數
-//     └──────────────────────────┘  第 5 層：外框
-//
-//   冷卻的運作方式：
-//     按下時記錄時間 last。之後每一幀計算「已經過多久 ÷ 冷卻總時間」= 進度 (0~1)，
-//     進度條寬度 = 按鈕寬 × 進度。進度到 1 → 冷卻結束，可以再按。
+// TextRenderer：顯示文字（中文、英文、數字都可以）
+//   載入失敗時自動退回 SDL 內建 8x8 英數文字
 // =====================================================================
-class button {
+class TextRenderer {
+private:
+    SDL_Renderer* renderer = nullptr;
+    TTF_Font* font = nullptr;
+    TTF_TextEngine* engine = nullptr;
+    float fontSize = 0.0f;
+
+    void drawString(float x, float y, SDL_Color c, const char* str) const {
+        if (font && engine) {
+            TTF_Text* t = TTF_CreateText(engine, font, str, 0);
+            if (!t) return;
+            TTF_SetTextColor(t, c.r, c.g, c.b, c.a);
+            TTF_DrawRendererText(t, x, y);
+            TTF_DestroyText(t);
+        } else {
+            float s = fontSize / 10.0f;
+            SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a);
+            SDL_SetRenderScale(renderer, s, s);
+            SDL_RenderDebugText(renderer, x / s, y / s, str);
+            SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+        }
+    }
+
+    float widthOf(const char* str) const {
+        if (!font) return SDL_utf8strlen(str) * 8.0f * fontSize / 10.0f;
+        int w = 0, h = 0;
+        TTF_GetStringSize(font, str, 0, &w, &h);
+        return static_cast<float>(w);
+    }
+
 public:
-    Uint64 last;          // 上一次按下的時間 (ms，來自 SDL_GetTicks())
-    SDL_FRect rect;       // 按鈕在「螢幕」上的位置與大小（UI 不受攝影機影響）
-    Uint64 CDtime;        // 冷卻時間 (ms)
-    bool used = false;    // 還沒按過 → 遊戲一開始就可以按（不然開局要先等一次冷卻）
-    const char* text = nullptr;
+    void load(SDL_Renderer* r, const char* fileName, float size) {
+        renderer = r;
+        fontSize = size;
+        string path = findAssetPath("fonts", fileName);
+        font = TTF_OpenFont(path.c_str(), size);
+        engine = TTF_CreateRendererTextEngine(renderer);
+        if (!font) SDL_Log("Cannot load font %s: %s", fileName, SDL_GetError());
+    }
 
-    button(float x, float y, float w, float h, Uint64 cd = 500)
-        : last(0), rect{x, y, w, h}, CDtime(cd) {}
+    void close() {
+        if (engine) TTF_DestroyRendererTextEngine(engine);
+        if (font)   TTF_CloseFont(font);
+        engine = nullptr;
+        font   = nullptr;
+    }
 
-    // 點 (mx, my) 是否在按鈕範圍內
+    void print(float x, float y, SDL_Color color, const char* format, ...) const {
+        char buf[256];
+        va_list args;
+        va_start(args, format);
+        SDL_vsnprintf(buf, sizeof(buf), format, args);
+        va_end(args);
+        drawString(x, y, color, buf);
+    }
+
+    void printRight(float right, float y, SDL_Color color, const char* format, ...) const {
+        char buf[256];
+        va_list args;
+        va_start(args, format);
+        SDL_vsnprintf(buf, sizeof(buf), format, args);
+        va_end(args);
+        drawString(right - widthOf(buf), y, color, buf);
+    }
+};
+
+// =====================================================================
+// Wallet：金錢系統（封裝於 0 ~ maxMoney 之間）
+// =====================================================================
+class Wallet {
+private:
+    float money;
+    int maxMoney;
+    float perSecond;
+
+public:
+    Wallet(int start, int maxM, float perSec)
+        : money((float)start), maxMoney(maxM), perSecond(perSec) {}
+
+    void update(float dt) { money = min(money + perSecond * dt, (float)maxMoney); }
+
+    int  getMoney() const { return (int)money; }
+    int  getMax()   const { return maxMoney; }
+    bool canAfford(int cost) const { return getMoney() >= cost; }
+
+    bool spend(int cost) {
+        if (!canAfford(cost)) return false;
+        money -= cost;
+        return true;
+    }
+
+    void render(SDL_Renderer* renderer, const TextRenderer& text, const SDL_FRect& area) const {
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderFillRect(renderer, &area);
+        SDL_SetRenderDrawColor(renderer, 90, 200, 200, 255);
+        SDL_RenderRect(renderer, &area);
+        text.print(area.x + 14.0f, area.y + 22.0f, {255, 255, 255, 255}, "$ %d/%d", getMoney(), maxMoney);
+    }
+};
+
+// =====================================================================
+// 按鈕階層（多型）：Button -> SummonButton / UpgradeButton
+// =====================================================================
+struct AppState;
+
+class Button {
+private:
+    SDL_Scancode hotkey;
+
+protected:
+    int slot;
+    SDL_FRect rect;
+
+public:
+    Button(int slotIndex, SDL_FRect area, SDL_Scancode key)
+        : hotkey(key), slot(slotIndex), rect(area) {}
+    virtual ~Button() = default;
+
     bool inside(float mx, float my) const {
         return mx >= rect.x && mx < rect.x + rect.w
             && my >= rect.y && my < rect.y + rect.h;
     }
 
-    // 這個事件是不是「在按鈕上按下滑鼠左鍵」
-    bool pressed(SDL_Event* event) {
-        return event->type == SDL_EVENT_MOUSE_BUTTON_DOWN
-            && event->button.button == SDL_BUTTON_LEFT
-            && inside(event->button.x, event->button.y);
+    bool isHovered() const {
+        float mx, my;
+        SDL_GetMouseState(&mx, &my);
+        return inside(mx, my);
     }
 
-    // 冷卻進度：0 = 剛按下，0.5 = 冷卻一半，1 = 冷卻完成
-    //   例：CDtime = 3000ms，按下後過了 750ms → 750 / 3000 = 0.25
+    bool isPressed(const SDL_Event* event) const {
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+            return event->button.button == SDL_BUTTON_LEFT
+                && inside(event->button.x, event->button.y);
+        if (event->type == SDL_EVENT_KEY_DOWN)
+            return event->key.scancode == hotkey
+                && !event->key.repeat;
+        return false;
+    }
+
+    virtual void onPress(AppState* state) = 0;
+    virtual void render(SDL_Renderer* renderer, const AppState* state, Uint64 now) const = 0;
+};
+
+class SummonButton : public Button {
+private:
+    Uint64 CDtime;
+    Uint64 last = 0;
+    bool used = false;
+
+public:
+    SummonButton(int slotIndex, SDL_FRect area, SDL_Scancode key, Uint64 cd)
+        : Button(slotIndex, area, key), CDtime(cd) {}
+
     float cooldownProgress(Uint64 now) const {
-        if (!used || CDtime == 0) return 1.0f;         // 沒按過或沒有冷卻 → 直接算完成
-        Uint64 passed = now - last;                    // 按下後經過幾毫秒
-        if (passed >= CDtime) return 1.0f;             // 超過冷卻時間 → 完成（不會超過 1）
-        // 兩個整數相除會無條件捨去成 0，所以要先轉成 float 再除
+        if (!used || CDtime == 0) return 1.0f;
+        Uint64 passed = now - last;
+        if (passed >= CDtime) return 1.0f;
         return static_cast<float>(passed) / static_cast<float>(CDtime);
     }
     bool isReady(Uint64 now) const { return cooldownProgress(now) >= 1.0f; }
-    void startCooldown(Uint64 now)  { last = now; used = true; }   // 按下時呼叫：開始冷卻
+    void startCooldown(Uint64 now) { last = now; used = true; }
 
-    // -----------------------------------------------------------------
-    // render：畫出整個按鈕，每一幀都在 SDL_AppIterate 裡被呼叫一次
-    //   renderer  ：畫圖用的渲染器
-    //   now       ：現在時間 (ms)，用來算冷卻進度
-    //   icon      ：按鈕上要顯示的角色圖（nullptr = 沒有圖）
-    //   iconColor ：沒有圖時，改畫一個這個顏色的小方塊
-    //   keyNumber ：左上角要顯示的按鍵編號（1~4）
-    // -----------------------------------------------------------------
-    void render(SDL_Renderer* renderer, Uint64 now, SDL_Texture* icon, SDL_Color iconColor, int keyNumber) {
-        // 取得滑鼠「現在」的位置，用來判斷要不要顯示 hover（滑鼠移到上面）的亮色
-        float mx, my;
-        SDL_GetMouseState(&mx, &my);
-        float progress = cooldownProgress(now);   // 0 ~ 1
-        bool ready = progress >= 1.0f;            // true = 可以按
-
-        // ===== 第 1 層：暗色底 =====
-        // 先把整個按鈕塗成暗藍色。冷卻中「還沒填滿」的部分，看到的就是這一層
-        SDL_SetRenderDrawColor(renderer, 35, 45, 70, 255);
-        SDL_RenderFillRect(renderer, &rect);
-
-        // ===== 第 2 層：進度條（由左往右） =====
-        // 進度條跟按鈕「左上角一樣、高度一樣」，只有寬度乘上進度：
-        //   progress = 0    → 寬 0，看不到進度條（剛按下）
-        //   progress = 0.5  → 寬度一半，左半邊亮、右半邊暗
-        //   progress = 1    → 寬度 = 整個按鈕，完全蓋住暗色底（冷卻完成）
-        // 因為 x 固定在 rect.x、只有 w 在變，所以看起來是從左邊往右長
-        SDL_FRect bar = { rect.x, rect.y, rect.w * progress, rect.h };
-
-        // 進度條的顏色有三種狀態（SDL_SetRenderDrawColor 的參數是 R, G, B, A，範圍 0~255）：
-        //   可以按 + 滑鼠在上面 → 亮藍 (100, 180, 255)：提示「可以點」
-        //   可以按             → 藍色 (50, 120, 220)
-        //   冷卻中             → 灰藍 (60, 100, 160)：比可以按時暗，一看就知道還不能按
-        if (ready && inside(mx, my)) SDL_SetRenderDrawColor(renderer, 100, 180, 255, 255);
-        else if (ready)              SDL_SetRenderDrawColor(renderer, 50, 120, 220, 255);
-        else                         SDL_SetRenderDrawColor(renderer, 60, 100, 160, 255);
-        SDL_RenderFillRect(renderer, &bar);
-
-        // ===== 第 3 層：角色圖示 =====
-        // 圖示放在按鈕裡面、四周留一點空白（左邊多留，避開左上角的編號）
-        SDL_FRect iconArea = { rect.x + 14.0f, rect.y + 6.0f, rect.w - 20.0f, rect.h - 12.0f };
-        if (icon) {
-            // SDL_SetTextureColorMod：畫貼圖時，每個像素的 RGB 都乘上 (c / 255)
-            //   c = 255 → 原色；c = 130 → 亮度約剩一半 → 冷卻中的圖示看起來比較暗
-            Uint8 c = ready ? 255 : 130;
-            SDL_SetTextureColorMod(icon, c, c, c);
-            drawTextureFit(renderer, icon, iconArea);      // 等比例縮放、置中畫進 iconArea
-            // 一定要改回 255：同一張貼圖也拿來畫戰場上的角色，不改回去角色也會變暗
-            SDL_SetTextureColorMod(icon, 255, 255, 255);
-        } else {
-            // 沒有圖片的角色（3、4 號）：畫一個代表色的小方塊
-            // 冷卻中把 RGB 都乘 0.5 → 變暗，跟有圖片時的效果一致
-            SDL_FRect box = { rect.x + rect.w * 0.5f - 10.0f, rect.y + 14.0f, 20.0f, 32.0f };
-            float k = ready ? 1.0f : 0.5f;
-            SDL_SetRenderDrawColor(renderer, (Uint8)(iconColor.r * k), (Uint8)(iconColor.g * k), (Uint8)(iconColor.b * k), 255);
-            SDL_RenderFillRect(renderer, &box);
-        }
-
-        // ===== 第 4 層：文字（按鍵編號、剩餘秒數） =====
-        // SDL_RenderDebugText(renderer, x, y, 字串)：
-        //   SDL3 內建的簡易字型，每個字固定 8x8 像素，不需要字型檔、也不需要 SDL3_ttf。
-        //   只支援英文、數字、符號（ASCII），不能顯示中文。
-        //   顏色用的是目前的 SDL_SetRenderDrawColor。
-        //   (x, y) 是第一個字的左上角。
-        // 它只吃「字串」，所以數字要先用 SDL_snprintf 轉成字串（用法跟 printf 一樣，
-        // 只是結果寫進 buf 而不是印出來；sizeof(buf) 是上限，防止寫爆陣列）。
-        char buf[16];
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);     // 文字用白色
-
-        // 左上角：按鍵編號。%d = 整數，例如 keyNumber = 2 → buf = "2"
-        // 位置往內縮 4 像素，不要貼著邊框
-        SDL_snprintf(buf, sizeof(buf), "%d", keyNumber);
-        SDL_RenderDebugText(renderer, rect.x + 4.0f, rect.y + 4.0f, buf);
-
-        // 右下角：冷卻中才顯示剩幾秒
-        if (!ready) {
-            // 剩餘毫秒 = 冷卻總時間 - 已經過的時間，再 ÷ 1000 換成秒
-            float remain = (CDtime - (now - last)) / 1000.0f;
-            // %.1f = 小數點後 1 位，例如 1.234 → "1.2"
-            SDL_snprintf(buf, sizeof(buf), "%.1f", remain);
-            // "1.2" 是 3 個字 × 8 像素 = 24 像素寬，所以 x 從右邊往左退 28（多留 4 像素邊距）
-            // 字高 8 像素，所以 y 從底部往上退 12
-            SDL_RenderDebugText(renderer, rect.x + rect.w - 28.0f, rect.y + rect.h - 12.0f, buf);
-        }
-
-        // ===== 第 5 層：外框 =====
-        // SDL_RenderRect 只畫邊線（空心），SDL_RenderFillRect 才是實心
-        // 可以按：白框，很明顯；冷卻中：深色框，幾乎看不出來
-        if (ready) SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-        else       SDL_SetRenderDrawColor(renderer, 20, 25, 40, 255);
-        SDL_RenderRect(renderer, &rect);
-    }
+    void onPress(AppState* state) override;
+    void render(SDL_Renderer* renderer, const AppState* state, Uint64 now) const override;
 };
 
+class UpgradeButton : public Button {
+private:
+    int level = 1;
+
+public:
+    using Button::Button;
+    int getLevel() const { return level; }
+    void onPress(AppState* state) override;
+    void render(SDL_Renderer* renderer, const AppState* state, Uint64 now) const override;
+};
+
+class InfoPanel {
+private:
+    SDL_FRect rect;
+
+public:
+    InfoPanel(SDL_FRect area) : rect(area) {}
+    void render(SDL_Renderer* renderer, const AppState* state, int slot) const;
+};
+
+// =====================================================================
+// 單位、投射物、塔
+// =====================================================================
 enum Height {
     sky, gnd, both
 };
@@ -194,10 +262,10 @@ struct STATS {
     bool canHitGnd = true;
     bool canHitSky = false;
     bool isAoE = false;        // false = 單點傷害, true = 範圍傷害
-    float triggerRange;   // 距離敵人多少像素時停下腳步
-    Uint64 windupMs;      // 前搖時間 (ms)，時間到才真正出手
-    Uint64 cooldownMs;    // 冷卻時間 (ms)，時間到才進行下一輪判定
-    float speed;// 移動速度 (統一填正數，方向由 isGood 決定)
+    float triggerRange;        // 距離敵人多少像素時停下腳步
+    Uint64 windupMs;           // 前搖時間 (ms)
+    Uint64 cooldownMs;         // 冷卻時間 (ms)
+    float speed;               // 移動速度（統一填正數，方向由 isGood 決定）
     Height height = gnd;
 };
 
@@ -226,22 +294,22 @@ public:
     STATS basic_stats;
     int currentHp;
     bool isGood;
-    
+
     UnitState state = UnitState::Moving;
     Uint64 stateStartTime = 0;
     Uint64 attackEffectUntil = 0;
     Uint64 hurtFlashUntil = 0;
 
-    SDL_Texture* sprite = nullptr;          // 角色圖片（nullptr = 沒有圖，畫色塊）
-    SDL_Color color = {255, 60, 60, 255};   // 沒有圖時的顏色
+    SDL_Texture* sprite = nullptr;
+    SDL_Color color = {255, 60, 60, 255};
 
     Unit(STATS st, bool isG) : id(generateId()), basic_stats(st), currentHp(st.maxHp), isGood(isG) {}
-    virtual ~Unit() = default; // 必加！確保透過父類別指標刪除時，子類別能正確解構
+    virtual ~Unit() = default;
     float frontX()  const { return isGood ? (rect.x + rect.w) : rect.x; }
     bool isDead()   const { return currentHp <= 0; }
     float centerX() const { return rect.x + rect.w * 0.5f; }
     float centerY() const { return rect.y + rect.h * 0.5f; }
-    virtual void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now)=0;
+    virtual void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) = 0;
     virtual void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const {}
     virtual bool removeWhenDead() const { return true; }
     virtual bool isCapturable() const { return false; }
@@ -254,20 +322,21 @@ public:
         return canHitHeight(targetHeight, basic_stats.canHitGnd, basic_stats.canHitSky);
     }
 };
-int applyDamageZone(float zoneLeft, float zoneRight, float refX,int atk, bool isAoE, bool canHitGnd, bool canHitSky,vector<Unit*>& targets, Uint64 now);
+
+int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now);
 SDL_FRect worldToScreen(const SDL_FRect& worldRect, const SDL_FRect& camera);
 
-class Melee :public Unit{
+class Melee : public Unit {
 public:
     float hitOffset;
     float hitLength;
-    Melee(STATS st, bool isG, float offset = 0.0f, float length = 35.0f): Unit(st, isG), hitOffset(offset), hitLength(length) {}
-    
-    void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override
-    {
+    Melee(STATS st, bool isG, float offset = 0.0f, float length = 35.0f)
+        : Unit(st, isG), hitOffset(offset), hitLength(length) {}
+
+    void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
         const STATS& st = basic_stats;
         attackEffectUntil = now + 120;
-        float zoneLeft  = isGood ? (frontX() + hitOffset): (frontX() - hitOffset - hitLength);
+        float zoneLeft  = isGood ? (frontX() + hitOffset) : (frontX() - hitOffset - hitLength);
         float zoneRight = zoneLeft + hitLength;
         applyDamageZone(zoneLeft, zoneRight, frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now);
     }
@@ -283,12 +352,13 @@ public:
     }
 };
 
-class Archer :public Unit{
+class Archer : public Unit {
 public:
     float projSpeed;
     float splashRadius;
-    Archer(STATS st, bool isG, float projSpd = 400.0f, float splash = 0.0f): Unit(st, isG), projSpeed(projSpd), splashRadius(splash) {}
-    
+    Archer(STATS st, bool isG, float projSpd = 400.0f, float splash = 0.0f)
+        : Unit(st, isG), projSpeed(projSpd), splashRadius(splash) {}
+
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
         attackEffectUntil = now + 120;
 
@@ -373,6 +443,7 @@ public:
         hurtFlashUntil = 0;
     }
 };
+
 struct TargetCandidate {
     Unit* unit;
     float dist;
@@ -384,13 +455,11 @@ size_t getRandomIndex(size_t count) {
     return dist(rng);
 }
 
-int applyDamageZone(float zoneLeft, float zoneRight, float refX,int atk, bool isAoE, bool canHitGnd, bool canHitSky,vector<Unit*>& targets, Uint64 now)
-{
+int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now) {
     vector<TargetCandidate> candidates;
 
     for (auto& t : targets) {
         if (t->isDead()) continue;
-
         if (!canHitHeight(t->basic_stats.height, canHitGnd, canHitSky)) continue;
 
         float tLeft = t->rect.x;
@@ -427,8 +496,7 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX,int atk, bool is
     return 1;
 }
 
-bool hasEnemyInTriggerRange(const Unit* u, const vector<Unit*>& targets)
-{
+bool hasEnemyInTriggerRange(const Unit* u, const vector<Unit*>& targets) {
     for (const auto& t : targets) {
         if (t->isDead() || !u->canTargetHeight(t->basic_stats.height)) continue;
 
@@ -443,7 +511,6 @@ bool hasEnemyInTriggerRange(const Unit* u, const vector<Unit*>& targets)
     return false;
 }
 
-
 void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile*>& projectiles, float dt, Uint64 now) {
     for (auto& u : units) {
         switch (u->state) {
@@ -455,7 +522,7 @@ void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile
                     u->rect.x += u->basic_stats.speed * (u->isGood ? 1.0f : -1.0f) * dt;
                 }
                 break;
-                
+
             case UnitState::Windup:
                 if (now - u->stateStartTime >= u->basic_stats.windupMs) {
                     u->releaseAttack(targets, projectiles, now);
@@ -463,7 +530,7 @@ void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile
                     u->stateStartTime = now;
                 }
                 break;
-                
+
             case UnitState::Cooldown:
                 if (now - u->stateStartTime >= u->basic_stats.cooldownMs) {
                     if (hasEnemyInTriggerRange(u, targets)) {
@@ -496,7 +563,6 @@ void updateProjectiles(vector<Projectile*>& projectiles, vector<Unit*>& targets,
         bool hasCollided = false;
         for (const auto& t : targets) {
             if (t->isDead()) continue;
-
             if (!canHitHeight(t->basic_stats.height, p->canHitGnd, p->canHitSky)) continue;
 
             if (SDL_HasRectIntersectionFloat(&p->rect, &t->rect)) {
@@ -526,36 +592,29 @@ SDL_FRect worldToScreen(const SDL_FRect& worldRect, const SDL_FRect& camera) {
     };
 }
 
-// 【修正 6】補上單位渲染函式 (本體、受擊閃白、近戰揮砍框、血條)
 void renderUnit(SDL_Renderer* renderer, const Unit* u, const SDL_FRect& camera, Uint64 now, SDL_Color bodyColor) {
     SDL_FRect unitScreen = worldToScreen(u->rect, camera);
-    float topY = unitScreen.y;   // 角色畫面最上緣，血條畫在它上面
+    float topY = unitScreen.y;
 
     if (u->sprite) {
-        // ---- 有圖片：畫圖 ----
-        // 碰撞框 (rect) 不變，只是畫的時候換成圖片。
-        // 圖片的身體在左邊、劍往右伸出去，所以圖片比碰撞框寬，往左多留 10px 讓身體對齊碰撞框。
         float tw, th;
         SDL_GetTextureSize(u->sprite, &tw, &th);
-        float drawH = u->rect.h + 10.0f;     // 高度：比碰撞框高一點
-        float drawW = drawH * tw / th;      // 寬度：照原圖比例，才不會變形
+        float drawH = u->rect.h + 10.0f;
+        float drawW = drawH * tw / th;
         SDL_FRect spriteWorld = {
             u->isGood ? (u->rect.x - 10.0f) : (u->rect.x + u->rect.w + 10.0f - drawW),
-            u->rect.y + u->rect.h - drawH,    // 底部貼齊碰撞框底部（站在地上）
+            u->rect.y + u->rect.h - drawH,
             drawW, drawH
         };
         SDL_FRect spriteScreen = worldToScreen(spriteWorld, camera);
         topY = spriteScreen.y;
 
-        // 受傷：用 ColorMod 把圖片染紅（只能變暗/變色，不能變白）
         if (now < u->hurtFlashUntil) SDL_SetTextureColorMod(u->sprite, 255, 110, 110);
-        else                        SDL_SetTextureColorMod(u->sprite, 255, 255, 255);
-        // 圖片面向右邊；敵方要面向左邊時就水平翻轉
+        else                         SDL_SetTextureColorMod(u->sprite, 255, 255, 255);
         SDL_RenderTextureRotated(renderer, u->sprite, nullptr, &spriteScreen, 0.0, nullptr,
                                  u->isGood ? SDL_FLIP_NONE : SDL_FLIP_HORIZONTAL);
         SDL_SetTextureColorMod(u->sprite, 255, 255, 255);
     } else {
-        // ---- 沒有圖片：畫色塊（原本的做法） ----
         if (now < u->hurtFlashUntil) {
             SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         } else if (u->isDead()) {
@@ -579,53 +638,21 @@ void renderUnit(SDL_Renderer* renderer, const Unit* u, const SDL_FRect& camera, 
     SDL_RenderFillRect(renderer, &hpFg);
 }
 
-// =====================================================================
 // 載入 PNG → 縮小 → 轉成貼圖 (SDL_Texture)
-//   SDL_Surface：放在「記憶體」的圖片，可以用 CPU 修改（例如縮放）
-//   SDL_Texture：放在「顯示卡」的圖片，畫起來快，畫圖都用這個
-// =====================================================================
 SDL_Texture* loadSprite(SDL_Renderer* renderer, const char* fileName, int targetH = 128) {
-    // 圖片一律用「相對位置」：allies 資料夾裡的檔案。
-    // 不寫死 D:\... 這種絕對路徑，因為別人電腦上的資料夾位置一定不一樣。
-    //
-    // 依序找幾個常見位置：
-    //   1. exe 所在資料夾裡的 allies/
-    //      → 給別人玩的時候，把 exe、SDL3.dll、allies 資料夾放在同一個資料夾就好，
-    //        不管對方從哪裡、用什麼方式開啟 exe 都找得到
-    //   2. 執行時目前工作資料夾裡的 allies/
-    //   3. Xcode 從專案根目錄啟動時的 SDLDemo/allies/
-    const char* base = SDL_GetBasePath();   // exe 所在的資料夾（SDL 會自動加上結尾的斜線）
-    if (!base) base = "";
-    char candidates[4][512];
-    char* cwd = SDL_GetCurrentDirectory();
-    const char* sourceFile = __FILE__;
-    const char* sourceSlash = strrchr(sourceFile, '/');
-    SDL_snprintf(candidates[0], 512, "%sallies/%s", base, fileName);   // 1. exe 旁邊的 allies/
-    SDL_snprintf(candidates[1], 512, "allies/%s", fileName);           // 2. 目前工作資料夾的 allies/
-    SDL_snprintf(candidates[2], 512, "%s/SDLDemo/allies/%s", cwd ? cwd : "", fileName); // 3. 專案根目錄下的 SDLDemo/allies/
-    if (sourceSlash) {
-        SDL_snprintf(candidates[3], 512, "%.*s/allies/%s",
-                     (int)(sourceSlash - sourceFile), sourceFile, fileName); // 4. main.cpp 所在資料夾的 allies/
-    } else {
-        candidates[3][0] = '\0';
+    string path = findAssetPath("allies", fileName);
+    if (path.empty()) {
+        SDL_Log("Cannot find sprite allies/%s", fileName);
+        return nullptr;
     }
-    SDL_Log("Sprite search: base=%s cwd=%s source=%s", base, cwd ? cwd : "(unknown)", sourceFile);
 
-    SDL_Surface* surf = nullptr;
-    for (auto& path : candidates) {
-        surf = SDL_LoadPNG(path);           // SDL 3.4 內建讀 PNG，不需要 SDL3_image
-        if (surf) { SDL_Log("Loaded sprite: %s", path); break; }
-    }
+    SDL_Surface* surf = SDL_LoadPNG(path.c_str());
     if (!surf) {
-        SDL_Log("Cannot load %s. Tried: %s, %s, %s, %s. SDL error: %s",
-                fileName, candidates[0], candidates[1], candidates[2], candidates[3], SDL_GetError());
-        if (cwd) SDL_free(cwd);
-        return nullptr;                     // 找不到圖：回傳 nullptr，角色會改畫色塊
+        SDL_Log("Cannot load %s: %s", path.c_str(), SDL_GetError());
+        return nullptr;
     }
-    if (cwd) SDL_free(cwd);
+    SDL_Log("Loaded sprite: %s", path.c_str());
 
-    // 原圖約 3000x2000，遠比畫面上需要的大。
-    // 每次縮一半、直到接近目標高度：比一次縮 20 倍的畫質好很多（一次縮太多會有鋸齒雜點）
     while (surf->h > targetH * 2) {
         SDL_Surface* half = SDL_ScaleSurface(surf, surf->w / 2, surf->h / 2, SDL_SCALEMODE_LINEAR);
         SDL_DestroySurface(surf);
@@ -634,10 +661,13 @@ SDL_Texture* loadSprite(SDL_Renderer* renderer, const char* fileName, int target
     }
 
     SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer, surf);
-    SDL_DestroySurface(surf);               // 轉成貼圖後，記憶體裡那份就不需要了
+    SDL_DestroySurface(surf);
     return tex;
 }
 
+// =====================================================================
+// 資料定義表：UnitSlot（統一我方與敵方）、TowerSlot
+// =====================================================================
 enum class UnitKind {
     Melee,
     Archer
@@ -654,7 +684,7 @@ struct UnitSlot {
     float hitLength = 35.0f;    // Melee 用
     float projSpeed = 450.0f;   // Archer 用
     float splashRadius = 0.0f;  // Archer 用
-    SDL_Texture* sprite = nullptr; // 目前只給我方 1、2 號用，之後可再擴充
+    SDL_Texture* sprite = nullptr;
 };
 
 struct TowerSlot {
@@ -681,13 +711,27 @@ struct AppState {
     SDL_FRect camera = {0, 0, 800, 600};
     float cameraSpeed = 500.0f;
 
-    // ---- 4 個召喚按鈕（只對應前 4 隻地面角色） ----
+    // ---- 4 個召喚按鈕與 4 個升級按鈕（位於畫面下方，對應前 4 隻地面角色） ----
     static const int BTN_COUNT = 4;
-    //                                       x     y    w     h   冷卻(ms)
-    button summonBtns[BTN_COUNT] = { button( 20, 20, 90, 60, 1500),    // 1. 地面近戰單點
-                                     button(120, 20, 90, 60, 3000),    // 2. 地面近戰範圍
-                                     button(220, 20, 90, 60, 2500),    // 3. 地面遠戰單點
-                                     button(320, 20, 90, 60, 4500) };  // 4. 地面遠戰範圍
+    //                                          slot   {  x,   y,   w,  h}   快速鍵           冷卻(ms)
+    SummonButton summonBtns[BTN_COUNT] = {
+        SummonButton(0, {100, 610, 150, 84}, SDL_SCANCODE_1, 1500),  // 1. 地面近戰單點
+        SummonButton(1, {265, 610, 150, 84}, SDL_SCANCODE_2, 3000),  // 2. 地面近戰範圍
+        SummonButton(2, {430, 610, 150, 84}, SDL_SCANCODE_3, 2500),  // 3. 地面遠戰單點
+        SummonButton(3, {595, 610, 150, 84}, SDL_SCANCODE_4, 4500),  // 4. 地面遠戰範圍
+    };
+    UpgradeButton upgradeBtns[BTN_COUNT] = {
+        UpgradeButton(0, {100, 706, 150, 36}, SDL_SCANCODE_Q),       // 升級 1 號
+        UpgradeButton(1, {265, 706, 150, 36}, SDL_SCANCODE_W),       // 升級 2 號
+        UpgradeButton(2, {430, 706, 150, 36}, SDL_SCANCODE_E),       // 升級 3 號
+        UpgradeButton(3, {595, 706, 150, 36}, SDL_SCANCODE_R),       // 升級 4 號
+    };
+    vector<Button*> buttons;
+    SDL_FRect uiArea    = {0, 600, SCREEN_W, 200};
+    SDL_FRect moneyArea = {940, 610, 240, 84};
+    InfoPanel infoPanel = InfoPanel({100, 702, 810, 90});
+    TextRenderer smallText;
+    TextRenderer bigText;
 
     // ---- 統一的單位定義表：我方與敵方共用 ----
     static const int SLOT_COUNT = 7;
@@ -695,11 +739,11 @@ struct AppState {
         // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },   allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
         { UnitKind::Melee,  { 150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f, 0.0f,  35.0f,   0.0f,  0.0f }, // 0: 地面近戰單點
         { UnitKind::Melee,  { 220, 45, true,  false, true,   40.0f, 500, 1200, 110.0f, gnd }, {255,  60,  60, 255}, { 60, 150, 200, 255}, 40.f, 60.f, 0.0f,  55.0f,   0.0f,  0.0f }, // 1: 地面近戰範圍
-        { UnitKind::Archer, {  80, 25, true,  true, false, 320.0f, 300,  800, 120.0f, gnd }, {255, 170,  60, 255}, { 90, 210, 230, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f,  0.0f }, // 2: 地面遠戰單點
+        { UnitKind::Archer, {  80, 25, true,  true,  false, 320.0f, 300,  800, 120.0f, gnd }, {255, 170,  60, 255}, { 90, 210, 230, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f,  0.0f }, // 2: 地面遠戰單點
         { UnitKind::Archer, {  70, 50, true,  false, true,  380.0f, 600, 1500, 100.0f, gnd }, {200,  90, 255, 255}, {140, 120, 255, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f, 65.0f }, // 3: 地面遠戰範圍
         { UnitKind::Melee,  { 130, 30, false, true,  false,  30.0f, 250,  600, 150.0f, sky }, {100, 220, 255, 255}, {255, 130, 180, 255}, 40.f, 60.f, 0.0f,  35.0f,   0.0f,  0.0f }, // 4: 空中近戰單點 (5 / B)
         { UnitKind::Archer, {  80, 25, true,  true,  false, 320.0f, 300,  800, 120.0f, sky }, {160, 255, 140, 255}, {255, 190,  90, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f,  0.0f }, // 5: 空中遠戰單點 (6 / N，可對空對地)
-        { UnitKind::Archer, {  75, 45, false,  true, true,  360.0f, 600, 1500, 105.0f, sky }, {255, 120, 200, 255}, {255, 140,  70, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f, 70.0f }, // 6: 空中遠戰範圍 (7 / V，僅對地)
+        { UnitKind::Archer, {  75, 45, false, true,  true,  360.0f, 600, 1500, 105.0f, sky }, {255, 120, 200, 255}, {255, 140,  70, 255}, 40.f, 60.f, 0.0f,   0.0f, 650.0f, 70.0f }, // 6: 空中遠戰範圍 (7 / V，僅對空)
     };
 
     // ---- 塔的定義表：我方與敵方共用同一個 class Tower（靠 isGood 區分） ----
@@ -710,7 +754,24 @@ struct AppState {
         { { 1200, 0, false, false, false, 0.0f, 0, 0, 0.0f, both }, { 50, 120, 230, 255}, {170,  40,  40, 255}, 90.f, 190.f, false }, // 1: 主塔（基地塔，不可佔領）
     };
 
-    SDL_FRect ground = {0, 500, WORLD_W+SCREEN_W, 100};
+    // ---- 價錢、升級、金錢 ----
+    int slotCost[BTN_COUNT] = { 10, 15, 40, 30 };
+    int upgradeAtk = 10;
+    int upgradeHp  = 15;
+    Wallet wallet = Wallet(50, 1000, 10.0f);
+
+    // 取得第 i 個角色「加上升級之後」的數值（只影響前 BTN_COUNT 隻可升級的我方角色）
+    STATS getSlotStats(int i) const {
+        STATS st = unitSlots[i].stats;
+        if (i >= 0 && i < BTN_COUNT) {
+            int bonus = upgradeBtns[i].getLevel() - 1;
+            st.atk   += upgradeAtk * bonus;
+            st.maxHp += upgradeHp * bonus;
+        }
+        return st;
+    }
+
+    SDL_FRect ground = {0, 500, WORLD_W + SCREEN_W, 100};
     vector<Unit*> ally;
     vector<Unit*> enemy;
     vector<Projectile*> allyProjectiles;
@@ -731,9 +792,9 @@ float getSpawnX(const AppState* state, bool isGood, float unitW) {
         if (!frontTower) {
             frontTower = tower;
         } else if (isGood && tower->centerX() > frontTower->centerX()) {
-            frontTower = tower; // 我方越往右越靠近敵方
+            frontTower = tower;
         } else if (!isGood && tower->centerX() < frontTower->centerX()) {
-            frontTower = tower; // 敵方越往左越靠近我方
+            frontTower = tower;
         }
     }
 
@@ -743,22 +804,23 @@ float getSpawnX(const AppState* state, bool isGood, float unitW) {
     return isGood ? 50.0f : 2600.0f;
 }
 
-// 統一的召喚函式：指定 slot 編號與陣營 (isGood = true 為我方, false 為敵方)
+// 統一的召喚函式：我方角色自動套用升級加成，並從最前線存活的塔出生
 Unit* spawnUnit(AppState* state, int slotIdx, bool isGood) {
     if (slotIdx < 0 || slotIdx >= AppState::SLOT_COUNT) return nullptr;
     const UnitSlot& slot = state->unitSlots[slotIdx];
+    STATS st = isGood ? state->getSlotStats(slotIdx) : slot.stats;
 
     Unit* u = nullptr;
     if (slot.kind == UnitKind::Melee) {
-        u = new Melee(slot.stats, isGood, slot.hitOffset, slot.hitLength);
+        u = new Melee(st, isGood, slot.hitOffset, slot.hitLength);
     } else {
-        u = new Archer(slot.stats, isGood, slot.projSpeed, slot.splashRadius);
+        u = new Archer(st, isGood, slot.projSpeed, slot.splashRadius);
     }
 
     float spawnX = getSpawnX(state, isGood, slot.w);
-    float spawnY = (slot.stats.height == sky) ? state->sky_y : state->gnd_y;
+    float spawnY = (st.height == sky) ? state->sky_y : state->gnd_y;
     u->rect   = {spawnX, spawnY, slot.w, slot.h};
-    u->sprite = isGood ? slot.sprite : nullptr;   // 先不考慮敵方照片角色
+    u->sprite = isGood ? slot.sprite : nullptr;
     u->color  = isGood ? slot.allyColor : slot.enemyColor;
 
     if (isGood) state->ally.push_back(u);
@@ -766,13 +828,12 @@ Unit* spawnUnit(AppState* state, int slotIdx, bool isGood) {
     return u;
 }
 
-// 統一的建塔函式：指定 TowerSlot 編號、世界 x 座標與陣營 (isGood = true 為我方, false 為敵方)
+// 統一的建塔函式
 Tower* spawnTower(AppState* state, int slotIdx, float x, bool isGood) {
     if (slotIdx < 0 || slotIdx >= AppState::TOWER_SLOT_COUNT) return nullptr;
     const TowerSlot& slot = state->towerSlots[slotIdx];
 
     Tower* t = new Tower(slot.stats, isGood, slot.capturable, slot.allyColor, slot.enemyColor);
-    // 地板上緣是 ground.y (500.0f)，讓塔底貼齊地板
     t->rect   = { x, state->ground.y - slot.h, slot.w, slot.h };
     t->sprite = slot.sprite;
 
@@ -787,9 +848,9 @@ void extractCaptured(vector<Unit*>& fromList, bool newIsGood, vector<Unit*>& out
     for (Unit* u : fromList) {
         if (u->isCapturable() && u->isDead()) {
             u->captureBy(newIsGood);
-            out.push_back(u); // 移到暫存清單，等一下加進新陣營
+            out.push_back(u);
         } else {
-            remaining.push_back(u); // 繼續留在原本的陣營
+            remaining.push_back(u);
         }
     }
     fromList = remaining;
@@ -807,21 +868,120 @@ void handleTowerCaptures(AppState* state) {
     for (Unit* u : toEnemy) state->enemy.push_back(u);
 }
 
-// 按下第 i 個召喚按鈕（滑鼠點或按數字鍵 1~4 都會呼叫這裡，有冷卻）
+// 按下第 i 個召喚按鈕（檢查冷卻與金錢）
 void trySummon(AppState* state, int i) {
     if (i < 0 || i >= AppState::BTN_COUNT) return;
     Uint64 now = SDL_GetTicks();
-    button& btn = state->summonBtns[i];
-    if (!btn.isReady(now)) return;          // 還在冷卻 → 不能召喚
+    SummonButton& btn = state->summonBtns[i];
+    if (!btn.isReady(now)) return;
+    if (!state->wallet.spend(state->slotCost[i])) return;
     btn.startCooldown(now);
 
     spawnUnit(state, i, true);
+}
+
+// ---------------- 按鈕、數值欄位的實作 ----------------
+
+void SummonButton::onPress(AppState* state) {
+    trySummon(state, slot);
+}
+
+void SummonButton::render(SDL_Renderer* renderer, const AppState* state, Uint64 now) const {
+    float progress  = cooldownProgress(now);
+    bool ready      = progress >= 1.0f;
+    int cost        = state->slotCost[slot];
+    bool affordable = state->wallet.canAfford(cost);
+    bool canPress   = ready && affordable;
+    const TextRenderer& text = state->smallText;
+    SDL_Color white = {255, 255, 255, 255};
+    SDL_Color red   = {255, 90, 90, 255};
+
+    // 第 1 層：暗色底
+    SDL_SetRenderDrawColor(renderer, 35, 45, 70, 255);
+    SDL_RenderFillRect(renderer, &rect);
+
+    // 第 2 層：進度條
+    SDL_FRect bar = { rect.x, rect.y, rect.w * progress, rect.h };
+    if (canPress && isHovered()) SDL_SetRenderDrawColor(renderer, 100, 180, 255, 255);
+    else if (canPress)           SDL_SetRenderDrawColor(renderer, 50, 120, 220, 255);
+    else                         SDL_SetRenderDrawColor(renderer, 60, 100, 160, 255);
+    SDL_RenderFillRect(renderer, &bar);
+
+    // 第 3 層：角色圖示（統一讀取 unitSlots）
+    const UnitSlot& unitSlot = state->unitSlots[slot];
+    SDL_Texture* icon = unitSlot.sprite;
+    if (icon) {
+        SDL_FRect iconArea = { rect.x + 24.0f, rect.y + 8.0f, rect.w - 70.0f, rect.h - 16.0f };
+        Uint8 c = canPress ? 255 : 130;
+        SDL_SetTextureColorMod(icon, c, c, c);
+        drawTextureFit(renderer, icon, iconArea);
+        SDL_SetTextureColorMod(icon, 255, 255, 255);
+    } else {
+        SDL_FRect box = { rect.x + 50.0f, rect.y + 20.0f, 28.0f, 44.0f };
+        SDL_Color c = unitSlot.allyColor;
+        float k = canPress ? 1.0f : 0.5f;
+        SDL_SetRenderDrawColor(renderer, (Uint8)(c.r * k), (Uint8)(c.g * k), (Uint8)(c.b * k), 255);
+        SDL_RenderFillRect(renderer, &box);
+    }
+
+    // 第 4 層：文字
+    text.print(rect.x + 6.0f, rect.y + 2.0f, white, "%d", slot + 1);
+    text.printRight(rect.x + rect.w - 6.0f, rect.y + rect.h - 28.0f, affordable ? white : red, "$%d", cost);
+    if (!ready) {
+        float remain = (CDtime - (now - last)) / 1000.0f;
+        text.printRight(rect.x + rect.w - 6.0f, rect.y + 2.0f, white, "%.1f", remain);
+    }
+
+    // 第 5 層：外框
+    if (canPress) SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    else          SDL_SetRenderDrawColor(renderer, 80, 90, 110, 255);
+    SDL_RenderRect(renderer, &rect);
+}
+
+void UpgradeButton::onPress(AppState* state) {
+    level++;
+    STATS st = state->getSlotStats(slot);
+    SDL_Log("Slot %d -> Lv.%d (HP %d, ATK %d)", slot + 1, level, st.maxHp, st.atk);
+}
+
+void UpgradeButton::render(SDL_Renderer* renderer, const AppState* state, Uint64 now) const {
+    (void)now;
+    const char* keyNames[] = { "Q", "W", "E", "R" };
+    SDL_Color white = {255, 255, 255, 255};
+    if (isHovered()) SDL_SetRenderDrawColor(renderer, 60, 190, 90, 255);
+    else             SDL_SetRenderDrawColor(renderer, 30, 140, 60, 255);
+    SDL_RenderFillRect(renderer, &rect);
+    state->smallText.print(rect.x + 8.0f, rect.y + 5.0f, white, "%s 升級", keyNames[slot]);
+    state->smallText.printRight(rect.x + rect.w - 8.0f, rect.y + 5.0f, white, "Lv.%d", level);
+}
+
+void InfoPanel::render(SDL_Renderer* renderer, const AppState* state, int slot) const {
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderFillRect(renderer, &rect);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    SDL_RenderRect(renderer, &rect);
+
+    // ★★★ 數值欄位的內容寫在這裡 ★★★
+    // 下面是範例，把 /* 和 */ 刪掉就能看到效果：
+    /*
+    const TextRenderer& text = state->smallText;
+    SDL_Color white = {255, 255, 255, 255};
+    STATS st = state->getSlotStats(slot);
+    const char* names[] = { "劍士", "重劍士", "弓箭手", "法師" };
+    text.print(rect.x + 20.0f,  rect.y + 14.0f, white, "%s", names[slot]);
+    text.print(rect.x + 20.0f,  rect.y + 48.0f, white, "血量：%d", st.maxHp);
+    text.print(rect.x + 200.0f, rect.y + 48.0f, white, "攻擊力：%d", st.atk);
+    text.print(rect.x + 400.0f, rect.y + 48.0f, white, "射程：%.0f", st.triggerRange);
+    */
+    (void)state;
+    (void)slot;
 }
 
 // Initialization
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     if (!SDL_Init(SDL_INIT_VIDEO))
         return SDL_APP_FAILURE;
+    if (!TTF_Init()) SDL_Log("TTF_Init failed: %s", SDL_GetError());
 
     auto* state = new AppState();
     *appstate = state;
@@ -837,9 +997,19 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     state->unitSlots[0].sprite = loadSprite(state->renderer, "ally1.png");
     state->unitSlots[1].sprite = loadSprite(state->renderer, "ally2.png");
 
+    // 載入字型：同一個字型檔，開兩種大小
+    state->smallText.load(state->renderer, "NotoSansTC-Regular.otf", 18.0f);
+    state->bigText.load(state->renderer, "NotoSansTC-Regular.otf", 28.0f);
+
+    // 註冊全部 8 個按鈕（多型）
+    for (int i = 0; i < AppState::BTN_COUNT; i++) {
+        state->buttons.push_back(&state->summonBtns[i]);
+        state->buttons.push_back(&state->upgradeBtns[i]);
+    }
+
     // 放置測試用的我方／敵方塔（共用同一個 class Tower，靠 isGood 區分）
     spawnTower(state, 1,   20.0f, true);   // 我方主塔
-    spawnTower(state, 0, 1100.0f, false);  // 敵方前哨塔（打爆後保留不刪除）
+    spawnTower(state, 0, 1100.0f, false);  // 敵方前哨塔（打爆後可佔領）
     spawnTower(state, 1, 2200.0f, false);  // 敵方主塔
 
     return SDL_APP_CONTINUE;
@@ -852,27 +1022,22 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
     if (event->type == SDL_EVENT_QUIT)
         return SDL_APP_SUCCESS;
 
-    // 數字鍵 1~4 → 跟點按鈕一樣（也有冷卻）；5~7 → 我方空中單位
+    // 8 個按鈕（滑鼠點擊、數字鍵 1~4、Q/W/E/R）用多型統一處理
+    for (Button* b : state->buttons) {
+        if (b->isPressed(event)) b->onPress(state);
+    }
+
+    // 測試用快捷鍵：5~7 我方空中單位、SPACE/M/B/N/V 敵方單位
     if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
-        if (event->key.scancode == SDL_SCANCODE_1) trySummon(state, 0);
-        if (event->key.scancode == SDL_SCANCODE_2) trySummon(state, 1);
-        if (event->key.scancode == SDL_SCANCODE_3) trySummon(state, 2);
-        if (event->key.scancode == SDL_SCANCODE_4) trySummon(state, 3);
         if (event->key.scancode == SDL_SCANCODE_5) spawnUnit(state, 4, true);  // 我方空中近戰
         if (event->key.scancode == SDL_SCANCODE_6) spawnUnit(state, 5, true);  // 我方空中遠戰單點
-        if (event->key.scancode == SDL_SCANCODE_7) spawnUnit(state, 6, true);  // 我方空中遠戰範圍（僅對地）
+        if (event->key.scancode == SDL_SCANCODE_7) spawnUnit(state, 6, true);  // 我方空中遠戰範圍
 
-        // 敵方單位（共用同一個 unitSlots）
         if (event->key.scancode == SDL_SCANCODE_SPACE) spawnUnit(state, 2, false); // 敵方地面遠戰單點
         if (event->key.scancode == SDL_SCANCODE_M)     spawnUnit(state, 3, false); // 敵方地面遠戰範圍
         if (event->key.scancode == SDL_SCANCODE_B)     spawnUnit(state, 4, false); // 敵方空中近戰
         if (event->key.scancode == SDL_SCANCODE_N)     spawnUnit(state, 5, false); // 敵方空中遠戰單點
-        if (event->key.scancode == SDL_SCANCODE_V)     spawnUnit(state, 6, false); // 敵方空中遠戰範圍（僅對地）
-    }
-
-    // 滑鼠點按鈕
-    for (int i = 0; i < AppState::BTN_COUNT; ++i) {
-        if (state->summonBtns[i].pressed(event)) trySummon(state, i);
+        if (event->key.scancode == SDL_SCANCODE_V)     spawnUnit(state, 6, false); // 敵方空中遠戰範圍
     }
 
     return SDL_APP_CONTINUE;
@@ -893,7 +1058,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     if (keys[SDL_SCANCODE_D]) state->camera.x += state->cameraSpeed * dt;
     state->camera.x = SDL_clamp(state->camera.x, 0.0f, state->WORLD_W - state->camera.w);
 
-    // 【修正 4】改為呼叫新版的單位狀態機與投射物更新
+    // 3. 金錢、單位、投射物與塔佔領更新
+    state->wallet.update(dt);
+
     updateUnits(state->ally, state->enemy, state->allyProjectiles, dt, now);
     updateUnits(state->enemy, state->ally, state->enemyProjectiles, dt, now);
 
@@ -903,7 +1070,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     // 可佔領小塔被打爆時轉換陣營（主塔不可佔領，維持死亡保留）
     handleTowerCaptures(state);
 
-    // 【修正 5】統一清除死亡單位、超出地圖邊界單位與過期子彈（記得 delete 避免記憶體洩漏）
+    // 統一清除死亡單位（塔除外）、超出地圖邊界單位與過期子彈
     state->ally.erase(
         std::remove_if(state->ally.begin(), state->ally.end(),
             [state](Unit* u) {
@@ -958,7 +1125,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
     SDL_FRect groundScreen = worldToScreen(state->ground, state->camera);
     SDL_RenderFillRect(renderer, &groundScreen);
 
-    // 【修正 6】呼叫 renderUnit 繪製雙方單位 (含血條、閃白與揮砍框)
+    // 繪製雙方單位與塔（含血條、閃白與揮砍框）
     for (const auto& u : state->ally) {
         renderUnit(renderer, u, state->camera, now, u->color);
     }
@@ -966,7 +1133,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         renderUnit(renderer, u, state->camera, now, u->color);
     }
 
-    // 【修正 6】繪製飛行中的投射物
+    // 繪製飛行中的投射物
     SDL_SetRenderDrawColor(renderer, 255, 220, 100, 255);
     for (const auto& p : state->allyProjectiles) {
         SDL_FRect pScreen = worldToScreen(p->rect, state->camera);
@@ -978,10 +1145,13 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
         SDL_RenderFillRect(renderer, &pScreen);
     }
 
-    // UI 按鈕
-    for (int i = 0; i < AppState::BTN_COUNT; ++i) {
-        const UnitSlot& slot = state->unitSlots[i];
-        state->summonBtns[i].render(renderer, now, slot.sprite, slot.allyColor, i + 1);
+    // ---- 下方 UI（後畫的會蓋住先畫的，所以數值欄位最後畫） ----
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderFillRect(renderer, &state->uiArea);
+    state->wallet.render(renderer, state->bigText, state->moneyArea);
+    for (Button* b : state->buttons) b->render(renderer, state, now);
+    for (int i = 0; i < AppState::BTN_COUNT; i++) {
+        if (state->summonBtns[i].isHovered()) state->infoPanel.render(renderer, state, i);
     }
 
     SDL_RenderPresent(renderer);
@@ -990,20 +1160,22 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
 
 // Cleanup
 void SDL_AppQuit(void* appstate, SDL_AppResult result) {
+    (void)result;
     auto* state = static_cast<AppState*>(appstate);
     if (state) {
-        // 釋放場上剩下的單位與投射物
         for (auto* u : state->ally)             delete u;
         for (auto* u : state->enemy)            delete u;
         for (auto* p : state->allyProjectiles)  delete p;
         for (auto* p : state->enemyProjectiles) delete p;
-        // 貼圖屬於 renderer，要在 renderer 之前釋放
         for (auto& slot : state->unitSlots) {
             if (slot.sprite) SDL_DestroyTexture(slot.sprite);
         }
         for (auto& slot : state->towerSlots) {
             if (slot.sprite) SDL_DestroyTexture(slot.sprite);
         }
+        state->smallText.close();
+        state->bigText.close();
+        TTF_Quit();
         if (state->renderer) SDL_DestroyRenderer(state->renderer);
         if (state->window)   SDL_DestroyWindow(state->window);
         delete state;
