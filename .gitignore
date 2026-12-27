@@ -1,49 +1,24 @@
-# Prerequisites
-*.d
+# ===== macOS / Xcode (不推上 GitHub，避免路徑與個人設定衝突) =====
+.DS_Store
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+**/xcuserdata/
 
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
+# ===== Windows / VS Code =====
+.vscode/
+.vs/
+*.sln
+*.vcxproj*
 
-# Precompiled Headers
-*.gch
-*.pch
-
-# Linker files
-*.ilk
-
-# Debugger Files
-*.pdb
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-*.so.*
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
-# Build directories
+# ===== Build directories =====
 [Bb]uild/
 [Bb]uild-*/
 cmake-build-*/
+out/
 
-# CMake generated files
+# ===== CMake generated files =====
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
@@ -51,18 +26,36 @@ Makefile
 install_manifest.txt
 compile_commands.json
 
-# Temporary files
+# ===== Compiled binaries & objects =====
+*.d
+*.slo
+*.lo
+*.o
+*.obj
+*.gch
+*.pch
+*.ilk
+*.pdb
+*.so
+*.dylib
+*.dll
+*.so.*
+*.mod
+*.smod
+*.lai
+*.la
+*.a
+*.lib
+*.exe
+*.out
+*.app
+*.dwo
+
+# ===== Temporary / package files =====
 *.tmp
 *.log
 *.bak
 *.swp
-
-# vcpkg
 vcpkg_installed/
-
-# debug information files
-*.dwo
-
-# test output & cache
 Testing/
 .cache/
