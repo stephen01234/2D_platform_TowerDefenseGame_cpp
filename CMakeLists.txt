@@ -12,9 +12,9 @@ add_executable(${PROJECT_NAME}
 
 target_link_libraries(${PROJECT_NAME} PRIVATE SDL3::SDL3)
 
-# 編譯完成後把 allies/ 圖片複製到執行檔旁邊，確保 Mac 與 Windows 都找得到素材
+# 編譯完成後把 picture/ 圖片複製到執行檔旁邊，確保 Mac 與 Windows 都找得到素材
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/TowerDefGame/allies"
-        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/allies"
+        "${CMAKE_CURRENT_SOURCE_DIR}/TowerDefGame/picture"
+        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/picture"
 )
