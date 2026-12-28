@@ -870,7 +870,7 @@ struct AppState {
     static_assert(BTN_COUNT >= 2 && BTN_COUNT <= 10, "BTN_COUNT must be 2 ~ 10");
 
     // ---- 統一的單位定義表：我方（1~9, 0）與敵方（z x c v b n m , . /）共用 ----
-    static const int SLOT_COUNT = 12;
+    static const int SLOT_COUNT = 14;
     UnitSlot unitSlots[SLOT_COUNT] = {
         // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },        allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
         { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 0 (1 / z): Melee gnd notAOE canHITgnd
@@ -884,8 +884,9 @@ struct AppState {
         { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {230, 120,  80, 255}, { 90, 190, 210, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 8 (9 / .): Melee gnd notAOE canHITgnd
         { UnitKind::Shockwave, {   90, 55, true,  true,  true,  360.0f, 550, 1800, 100.0f, sky  }, { 80, 220, 255, 255}, {255,  90, 150, 255}, 40.f, 60.f,   0.0f,   0.0f, 420.0f,  0.0f }, // 9 (0 / /): Shockwave sky AOE canHITgnd canHITsky
         { UnitKind::Giant,  {  1500, 100, true,  true, true,  20.0f, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 250.f,   0.0f,  35.0f,   0.0f,  0.0f },
-        { UnitKind::Superlaser,  {  100, 100, true,  false, true,  700, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }
-        
+        { UnitKind::Superlaser,  {  100, 100, true,  false, true,  700, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f },
+        { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f },
+        { UnitKind::Archer,    {   80, 25, true,  true,  false, 320.0f, 300,  800, 120.0f, sky  }, {160, 255, 140, 255}, {255, 190,  90, 255}, 40.f, 60.f,   0.0f,   0.0f, 650.0f,  0.0f }
         // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },        allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
     };
 
@@ -957,9 +958,10 @@ float getSpawnX(const AppState* state, bool isGood, float unitW) {
     }
 
     if (frontTower) {
-        return frontTower->centerX() - unitW * 0.5f;
+        return isGood ?  (frontTower->centerX() + unitW):  (frontTower->centerX() - unitW ) ;
+        
     }
-    return isGood ? 50.0f : 2600.0f;
+    return isGood ? 40.0f : 4190.0f;
 }
 
 // 統一的召喚函式：我方角色自動套用升級加成，並從最前線存活的塔出生
@@ -1331,6 +1333,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         if (event->key.scancode == SDL_SCANCODE_SLASH)  spawnUnit(state, 9, false); // 敵方 0: Shockwave sky AOE canHITgnd canHITsky
         if (event->key.scancode == SDL_SCANCODE_L)  spawnUnit(state, 10, false); // 敵方 : Shockwave sky AOE canHITgnd canHITsky
         if (event->key.scancode == SDL_SCANCODE_K)  spawnUnit(state, 11, false);
+        
+        if (event->key.scancode == SDL_SCANCODE_H)  spawnUnit(state, 12, false);
+        if (event->key.scancode == SDL_SCANCODE_J)  spawnUnit(state, 13, false);
     }
 
     return SDL_APP_CONTINUE;
