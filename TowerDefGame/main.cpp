@@ -1074,6 +1074,11 @@ struct AppState {
     // ---- 測試用：按 z x c v b n m , . / l k j 直接召喚敵人。實際遊玩時改成 false ----
     static const bool ENEMY_KEYS = true;
 
+    // ---- 作弊用：按 W 跳到上一關、S 跳到下一關。實際遊玩時改成 false ----
+    static const bool STAGE_KEYS = true;
+
+    static const Uint64 BANNER_MS = 5000;  // 每一關開始時，關卡名稱顯示多久（ms）
+
     // ---- 音量：0 = 靜音，1 = 原本大小 ----
     float musicVolume  = 0.80f;            // 背景音樂
     float buttonVolume = 0.40f;            // 按按鈕
@@ -1373,7 +1378,7 @@ void updateStage(AppState* state, Uint64 now) {
         bool forward = newStage > state->stage;
         state->stage = newStage;
         state->bestStage = max(state->bestStage, newStage);
-        state->bannerUntil = now + 2500;
+        state->bannerUntil = now + AppState::BANNER_MS;
         state->wallet.setMultiplier(state->moneyByStage[newStage - 1]);
         state->spawner.start(state->enemyWaves[newStage - 1]);   // 換成這一關的派兵表，重新計時
         if (forward) retreatUnits(state, state->enemy, now);   // 打下城堡：敵人全部撤退
@@ -1411,15 +1416,16 @@ void startGame(AppState* state) {
     state->spawner.start(state->enemyWaves[0]);
     state->ui.reset();
     state->camera.x = -state->MAP_MARGIN;
-    state->bannerUntil = SDL_GetTicks() + 2500;
+    state->bannerUntil = SDL_GetTicks() + AppState::BANNER_MS;
 
     spawnTower(state, 1, 0, true);                                   // 台大：我方主塔
     for (int i = 1; i < AppState::TOWER_COUNT - 1; i++) spawnTower(state, 0, i, false);
     spawnTower(state, 1, AppState::TOWER_COUNT - 1, false);          // 大屯火山：敵方主塔
 }
 
-// 測試用：直接跳到第 n 關
+// 作弊用：直接跳到第 n 關（重新開始，再把前面的塔都算成我方的）
 void jumpToStage(AppState* state, int stage) {
+    if (stage < 1 || stage > AppState::STAGE_COUNT) return;   // 沒有上一關或下一關
     startGame(state);
     for (int i = 1; i < stage; i++) findTower(state, i)->currentHp = 0;   // 前面的塔當作已經打下來
     handleTowerCaptures(state);
@@ -1744,9 +1750,11 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
 
     state->ui.handleEvent(state, event);
 
-    // 測試用：F1 ~ F4 直接跳到第 1 ~ 4 關
-    if (event->type == SDL_EVENT_KEY_DOWN && event->key.scancode >= SDL_SCANCODE_F1 && event->key.scancode <= SDL_SCANCODE_F4)
-        jumpToStage(state, event->key.scancode - SDL_SCANCODE_F1 + 1);
+    // 作弊用：W 上一關、S 下一關，用 STAGE_KEYS 開關
+    if (AppState::STAGE_KEYS && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
+        if (event->key.scancode == SDL_SCANCODE_W)            jumpToStage(state, state->stage - 1);
+        if (event->key.scancode == SDL_SCANCODE_S)            jumpToStage(state, state->stage + 1);
+    }
 
     // 測試用：按鍵召喚敵人（無冷卻，不扣錢），用 ENEMY_KEYS 開關
     if (AppState::ENEMY_KEYS && event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
