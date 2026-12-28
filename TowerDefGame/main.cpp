@@ -91,6 +91,10 @@ public:
 };
 
 class InfoPanel : public UIElement {
+private:
+    static vector<string> wrapText(const string& text, size_t maxChars);   // 太長的文字在空格處換行
+    void drawStat(SDL_Renderer* renderer, float offsetX, const string& label, const string& value, SDL_Color color) const;
+
 public:
     void render(SDL_Renderer* renderer, const AppState* state, Uint64 now) const override;
 };
@@ -990,6 +994,12 @@ struct ButtonSlot {
     Uint64 cooldownMs;
 };
 
+// 滑鼠停在按鈕上時，InfoPanel 顯示的名稱和介紹
+struct UnitInfo {
+    const char* name;
+    const char* text;
+};
+
 struct TowerSlot {
     STATS stats;
     SDL_Color allyColor;
@@ -1091,11 +1101,11 @@ struct AppState {
     UnitSlot unitSlots[SLOT_COUNT] = {
         // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height }, allyColor, enemyColor, w, h, offset, length, projSpd, splash, 投擲物, 範圍特效
         // w、h 是碰撞框，配合圖片中身體的大小
-        { UnitKind::Melee,      { 150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 100.f,  80.f, 0.0f,  35.0f,   0.0f,  0.0f, ART_NONE,    FX_NONE }, // 0 (按鈕 1): Ubike
-        { UnitKind::Archer,     {  80, 25, true,  false, false, 290.0f, 300,  800, 120.0f, gnd  }, {255, 170,  60, 255}, { 90, 210, 230, 255},  44.f, 108.f, 0.0f,   0.0f, 650.0f,  0.0f, ART_LAPTOP,  FX_NONE }, // 1 (按鈕 2): 學生，丟筆電
-        { UnitKind::Archer,     {  80, 25, true,  true,  false, 100.0f, 300,  800, 120.0f, sky  }, {160, 255, 140, 255}, {255, 190,  90, 255},  84.f,  72.f, 0.0f,   0.0f, 650.0f,  0.0f, ART_FEATHER, FX_NONE }, // 2 (按鈕 3): 大笨鳥，射羽毛
+        { UnitKind::Melee,      { 150, 33, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 100.f,  80.f, 0.0f,  35.0f,   0.0f,  0.0f, ART_NONE,    FX_NONE }, // 0 (按鈕 1): Ubike
+        { UnitKind::Archer,     {  80, 25, true,  false, false, 250.0f, 300,  700, 120.0f, gnd  }, {255, 170,  60, 255}, { 90, 210, 230, 255},  44.f, 108.f, 0.0f,   0.0f, 650.0f,  0.0f, ART_LAPTOP,  FX_NONE }, // 1 (按鈕 2): 學生，丟筆電
+        { UnitKind::Archer,     {  80, 25, true,  true,  false, 140.0f, 300,  700, 120.0f, sky  }, {160, 255, 140, 255}, {255, 190,  90, 255},  84.f,  72.f, 0.0f,   0.0f, 650.0f,  0.0f, ART_FEATHER, FX_NONE }, // 2 (按鈕 3): 大笨鳥，射羽毛
         { UnitKind::Archer,     {  70, 40, true,  true,  true,  380.0f, 600, 1500, 100.0f, gnd  }, {200,  90, 255, 255}, {140, 120, 255, 255},  70.f,  92.f, 0.0f,   0.0f, 650.0f, 65.0f, ART_ITEMS,   FX_NONE }, // 3 (按鈕 4): 行李箱，丟小物品
-        { UnitKind::Melee,      { 180, 35, true,  false, false,  30.0f, 250,  600, 250.0f, gnd  }, {220,  90,  90, 255}, { 80, 160, 210, 255}, 150.f,  84.f, 0.0f,  35.0f,   0.0f,  0.0f, ART_NONE,    FX_NONE }, // 4 (按鈕 5): 火車頭
+        { UnitKind::Melee,      { 180, 40, true,  false, false,  30.0f, 250,  600, 250.0f, gnd  }, {220,  90,  90, 255}, { 80, 160, 210, 255}, 150.f,  84.f, 0.0f,  35.0f,   0.0f,  0.0f, ART_NONE,    FX_NONE }, // 4 (按鈕 5): 火車頭
         { UnitKind::Lightning,  { 100, 45, true,  true,  true,  420.0f, 700, 2000, 100.0f, sky  }, {255, 230,  80, 255}, {220, 140, 255, 255},  90.f,  60.f, 300.0f, 120.0f, 0.0f,  0.0f, ART_NONE,    FX_NONE }, // 5 (按鈕 6): 藍鵲，消失後從上方俯衝
         { UnitKind::Melee,      { 300, 45, true,  false, true,   40.0f, 500, 1200, 110.0f, gnd  }, {255,  60, 110, 255}, { 60, 150, 200, 255}, 180.f, 150.f, 0.0f,  55.0f,   0.0f,  0.0f, ART_NONE,    FX_SHOCKWAVE }, // 6 (按鈕 7): 大象，踩地
         { UnitKind::Melee,      { 150, 55, true,  true,  false,  35.0f, 250,  600, 150.0f, both }, {100, 220, 255, 255}, {255, 130, 180, 255}, 120.f, 230.f, 0.0f,  40.0f,   0.0f,  0.0f, ART_NONE,    FX_NONE }, // 7 (按鈕 8): 長頸鹿，打天空和地面動作不同
@@ -1121,6 +1131,30 @@ struct AppState {
         { 160, 6000 } // 0: 圖畫
     };
 
+    // ---- 角色介紹：順序和 buttonSlots 一樣。只能用英文、數字、符號，每段最好不要超過 155 個字元 ----
+    UnitInfo unitInfos[BTN_COUNT] = {
+        { "Ubike",                                              // 1
+          "NTU is full of students pedaling for their lives because class started five minutes ago. Look both ways, or become part of the commute!" },
+        { "NTUEE Student",                                      // 2
+          "On the way to class at the Hsueh-Hsin Building. When in a bad mood, may share a laptop with classmates. By air. At high speed." },
+        { "Sweet Potato",                                       // 3
+          "Real name: Gorsachius melanolophus. Nobody can pronounce that, so everyone says Sweet Potato. Spotted all over campus, never in class." },
+        { "Lost Suitcase",                                      // 4
+          "Forgotten at Taipei Station by nobody knows who. A little faded. Contains lots of expired food and a toothbrush having a bad hair day." },
+        { "Chu-Kuang Express",                                  // 5
+          "Once Taiwan's top luxury train, the first with air-con and big scenic windows. Rarely seen today, so wave before it runs you over." },
+        { "Taiwan Blue Magpie",                                 // 6
+          "Found only in Taiwan. Looks like royalty, acts like a gangster. Walk too close to the nest and the whole family dives at your head." },
+        { "Elephant",                                           // 7
+          "Loves playing in the zoo pool and spraying the visitors. No, you did not order a shower. Yes, you are getting one." },
+        { "Giraffe",                                            // 8
+          "Extremely proud of being tall, and looks down on everyone. Literally. Pokes short visitors with those long legs, always 'by accident'." },
+        { "Mao Gong Ding",                                      // 9
+          "A national treasure with 500 characters cast inside, the longest bronze inscription on Earth. Also makes a lovely Jadeite Cabbage stew?" },
+        { "Dwelling in the Fuchun Mountains",                   // 0
+          "Also a national treasure, but less famous than a cooking pot. Ouch. Spring to winter unrolls in one long scroll, like endless life." },
+    };
+
     // ---- 塔的定義表：我方與敵方共用同一個 class Tower（靠 isGood 區分） ----
     static const int TOWER_SLOT_COUNT = 2;
     TowerSlot towerSlots[TOWER_SLOT_COUNT] = {
@@ -1134,8 +1168,8 @@ struct AppState {
     vector<EnemyWave> enemyWaves[STAGE_COUNT] = {
         // { 角色, 第一隻在第幾秒, 之後每幾秒一隻（0 = 只派一隻）, 場上最多幾隻（0 = 不限制） }
         {   // 第 1 關：台北車站
-            { UNIT_TRAIN,    5.0f,  4.5f, 4 },
-            { UNIT_LUGGAGE, 12.0f, 6.0f, 4 },
+            { UNIT_TRAIN,    5.0f,  4.3f, 4 },
+            { UNIT_LUGGAGE, 12.0f, 6.0f, 3 },
         },
         {   // 第 2 關：動物園
             { UNIT_MAGPIE,    10.0f,  15.0f, 6 },
@@ -1564,15 +1598,59 @@ void MoneyPanel::render(SDL_Renderer* renderer, const AppState* state, Uint64) c
     drawText(renderer, right, rect.y + 56.0f, 2.0f, {170, 170, 170, 255}, "/" + to_string(state->wallet.getMax()), true);
 }
 
+vector<string> InfoPanel::wrapText(const string& text, size_t maxChars) {
+    vector<string> lines;
+    size_t start = 0;
+    while (text.size() - start > maxChars) {
+        size_t space = text.rfind(' ', start + maxChars);
+        if (space == string::npos || space <= start) space = start + maxChars;   // 沒有空格可以換行，直接切斷
+        lines.push_back(text.substr(start, space - start));
+        start = space;
+        if (text[start] == ' ') start++;
+    }
+    lines.push_back(text.substr(start));
+    return lines;
+}
+
+// 一個數值：上面是灰色的標題，下面是大一點的內容
+void InfoPanel::drawStat(SDL_Renderer* renderer, float offsetX, const string& label, const string& value, SDL_Color color) const {
+    drawText(renderer, rect.x + offsetX, rect.y + 24.0f, 2.0f, {150, 156, 170, 255}, label);
+    drawText(renderer, rect.x + offsetX, rect.y + 50.0f, 3.0f, color, value);
+}
+
 void InfoPanel::render(SDL_Renderer* renderer, const AppState* state, Uint64) const {
     int slot = state->ui.hoveredSlot();
     if (slot < 0) return;
     drawBox(renderer, {0, 0, 0, 255}, WHITE);
 
-    // ★ 數值欄位的內容寫在這裡，座標從 rect.x、rect.y 開始加。範例：
-    // const STATS& st = state->unitSlots[slot].stats;
-    // drawText(renderer, rect.x + 20.0f,  rect.y + 36.0f, 2.0f, WHITE, "HP: " + to_string(st.maxHp));
-    // drawText(renderer, rect.x + 220.0f, rect.y + 36.0f, 2.0f, WHITE, "ATK: " + to_string(st.atk));
+    const SDL_Color GOLD = {255, 232, 150, 255}, SKY_BLUE = {130, 205, 255, 255}, EARTH = {226, 176, 112, 255};
+    const float TEXT_X = 740.0f, SCALE = 2.0f;
+
+    // 左邊：數值，直接讀 unitSlots，改了數值這裡會自動跟著變
+    const STATS& st = state->unitSlots[slot].stats;
+    bool flying = st.height == sky;
+    drawStat(renderer,  20.0f, "TYPE", flying ? "AIR" : "GROUND", flying ? SKY_BLUE : EARTH);
+    drawStat(renderer, 190.0f, "ATK", to_string(st.atk), WHITE);
+    drawStat(renderer, 280.0f, "DAMAGE", st.isAoE ? "AREA" : "SINGLE", WHITE);
+    if (st.canHitGnd && st.canHitSky) drawStat(renderer, 450.0f, "TARGET", "BOTH", GOLD);
+    else if (st.canHitSky)            drawStat(renderer, 450.0f, "TARGET", "AIR", SKY_BLUE);
+    else                              drawStat(renderer, 450.0f, "TARGET", "GROUND", EARTH);
+    drawStat(renderer, 620.0f, "HP", to_string(st.maxHp), WHITE);
+
+    SDL_SetRenderDrawColor(renderer, 90, 96, 112, 255);
+    SDL_RenderLine(renderer, rect.x + TEXT_X - 18.0f, rect.y + 12.0f, rect.x + TEXT_X - 18.0f, rect.y + rect.h - 12.0f);
+
+    // 右邊：名稱和介紹，依照欄位寬度自動換行；行數越多，行距越小
+    const UnitInfo& info = state->unitInfos[slot];
+    size_t maxChars = (size_t)((rect.w - TEXT_X - 16.0f) / (SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * SCALE));
+    vector<string> lines = wrapText(info.text, maxChars);
+    float lineH = min(21.0f, (rect.h - 16.0f) / (lines.size() + 1));
+    float y = rect.y + (rect.h - lineH * (lines.size() + 1)) * 0.5f + 2.0f;
+    drawText(renderer, rect.x + TEXT_X, y, SCALE, GOLD, info.name);
+    for (const string& line : lines) {
+        y += lineH;
+        drawText(renderer, rect.x + TEXT_X, y, SCALE, WHITE, line);
+    }
 }
 
 // ---------------------------- StageBanner ----------------------------
