@@ -160,7 +160,7 @@ enum Height {
     sky, gnd, both
 };
 
-inline bool canHitHeight(Height targetHeight, bool canHitGnd, bool canHitSky) {
+bool canHitHeight(Height targetHeight, bool canHitGnd, bool canHitSky) {
     return (targetHeight == both && (canHitGnd || canHitSky)) ||
            (targetHeight == gnd  && canHitGnd) ||
            (targetHeight == sky  && canHitSky);
@@ -203,6 +203,7 @@ struct Projectile {
     bool canHitSky;
     bool expired = false;
     vector<uint64_t> hitIds;     // 貫穿投射物記錄已命中的單位 ID，避免每幀重複扣血
+    bool isDealAvgDmg=false;
 };
 
 class Unit {
@@ -240,16 +241,18 @@ public:
     bool canTargetHeight(Height targetHeight) const {
         return canHitHeight(targetHeight, basic_stats.canHitGnd, basic_stats.canHitSky);
     }
+    virtual bool isTower() const {return false;}
+    virtual bool canHitTower()const {return true;}
 };
 
-int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now);
+int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now,bool DealAvgDmg,bool canHitTower);
 SDL_FRect worldToScreen(const SDL_FRect& worldRect, const SDL_FRect& camera);
 
 class Melee : public Unit {
 public:
     float hitOffset;
     float hitLength;
-    Melee(STATS st, bool isG, float offset = 0.0f, float length = 35.0f)
+    Melee(STATS st, bool isG, float offset = 0.0f, float length = 1000.0f)
         : Unit(st, isG), hitOffset(offset), hitLength(length) {}
 
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
@@ -257,7 +260,7 @@ public:
         attackEffectUntil = now + 120;
         float zoneLeft  = isGood ? (frontX() + hitOffset) : (frontX() - hitOffset - hitLength);
         float zoneRight = zoneLeft + hitLength;
-        applyDamageZone(zoneLeft, zoneRight, frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now);
+        applyDamageZone(zoneLeft, zoneRight, frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now,false,true);
     }
 
     void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
@@ -329,8 +332,35 @@ public:
         p->isAoE = basic_stats.isAoE;
         p->canHitGnd = basic_stats.canHitGnd;
         p->canHitSky = basic_stats.canHitSky;
+        p->isDealAvgDmg=false;
         projectiles.push_back(p);
     }
+};
+class Giant :public Unit{
+public:
+    float hitOffset;
+    float hitLength;
+    Giant(STATS st, bool isG, float offset = 0.0f, float length = 1000.0f)
+        : Unit(st, isG), hitOffset(offset), hitLength(length) {}
+    void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override
+    {
+        const STATS& st = basic_stats;
+        attackEffectUntil = now + 120;
+        float L_Z = isGood? frontX()+hitOffset:frontX()-hitLength-hitOffset;
+        float R_Z = isGood ? frontX()+hitOffset+hitLength: frontX()-hitLength;
+        applyDamageZone(L_Z, R_Z, frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now,true,true);
+        
+    }
+    void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
+        if (now >= attackEffectUntil) return;
+        float zoneLeft = isGood?  (frontX() + hitOffset)  : (frontX() - hitOffset - hitLength);
+        SDL_FRect slashWorld = { zoneLeft, rect.y + 10.0f, hitLength, 200 };
+        SDL_FRect slashScreen = worldToScreen(slashWorld, camera);
+        SDL_SetRenderDrawColor(renderer, 255, 230, 80, 200);
+        SDL_RenderFillRect(renderer, &slashScreen);
+        
+    }
+    
 };
 
 // 發射橫向貫穿衝擊波的角色（同時依 canHitGnd / canHitSky 傷害空中與地面）
@@ -365,10 +395,34 @@ public:
         p->isPiercing = true;
         p->canHitGnd = basic_stats.canHitGnd;
         p->canHitSky = basic_stats.canHitSky;
+        p->isDealAvgDmg=true;
         projectiles.push_back(p);
     }
 };
-
+class Superlaser : public Unit{
+public:
+    const float strikeWidth = 2400.0f;
+    Superlaser(STATS st, bool isG):Unit(st, isG){}
+    bool canHitTower() const override {return false;}
+    void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override
+    {
+        const STATS& st = basic_stats;
+        attackEffectUntil = now + 120;
+        float L_Z = 0;
+        float R_Z = frontX();
+        applyDamageZone(L_Z, R_Z, frontX(), st.atk, true,true,false, targets, now,true,false);
+    }
+    void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
+        if (now >= attackEffectUntil) return;
+        
+        SDL_FRect slashWorld = { 0, rect.y + 10.0f, rect.x, 20 };
+        SDL_FRect slashScreen = worldToScreen(slashWorld, camera);
+        SDL_SetRenderDrawColor(renderer, 255, 230, 80, 200);
+        SDL_RenderFillRect(renderer, &slashScreen);
+        
+    }
+    
+};
 // 從天上召喚閃電：蓄力時瞄準射程內最近的敵人，對空中（sky）與地面（gnd）造成範圍傷害
 class LightningUnit : public Unit {
 public:
@@ -421,7 +475,7 @@ public:
         hasLockedTarget = false;
 
         float zoneCenter = zoneLeft + strikeWidth * 0.5f;
-        applyDamageZone(zoneLeft, zoneRight, zoneCenter, st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now);
+        applyDamageZone(zoneLeft, zoneRight, zoneCenter, st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now,true,true);
     }
 
     void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
@@ -479,6 +533,7 @@ public:
         state = UnitState::Moving;
         hurtFlashUntil = 0;
     }
+    bool isTower() const override {return true;}
 };
 
 struct TargetCandidate {
@@ -492,17 +547,17 @@ size_t getRandomIndex(size_t count) {
     return dist(rng);
 }
 
-int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now) {
+int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now,bool DealAvgDmg,bool isHardHitTower ) {
     vector<TargetCandidate> candidates;
 
     for (auto& t : targets) {
         if (t->isDead()) continue;
         if (!canHitHeight(t->basic_stats.height, canHitGnd, canHitSky)) continue;
-
+        
         float tLeft = t->rect.x;
         float tRight = t->rect.x + t->rect.w;
         if (zoneLeft <= tRight && zoneRight >= tLeft) {
-            float dist = std::abs(t->frontX() - refX);
+            float dist = abs(t->frontX() - refX);
             candidates.push_back({t, dist});
         }
     }
@@ -510,8 +565,16 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool i
     if (candidates.empty()) return 0;
 
     if (isAoE) {
+        double d=0;
+        if(DealAvgDmg){
+            d=atk/candidates.size();
+        }else{
+            d=atk;
+        }
         for (auto& c : candidates) {
-            c.unit->takeDamage(atk, now);
+            if(c.unit->isTower()&&(!isHardHitTower))c.unit->takeDamage(d*0.1, now);
+            else c.unit->takeDamage(d, now);
+            
         }
         return static_cast<int>(candidates.size());
     }
@@ -523,7 +586,7 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool i
 
     vector<Unit*> closestGroup;
     for (const auto& c : candidates) {
-        if (std::abs(c.dist - minDist) <= 0.001f) {
+        if (abs(c.dist - minDist) <= 0.001f) {
             closestGroup.push_back(c.unit);
         }
     }
@@ -536,7 +599,7 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool i
 bool hasEnemyInTriggerRange(const Unit* u, const vector<Unit*>& targets) {
     for (const auto& t : targets) {
         if (t->isDead() || !u->canTargetHeight(t->basic_stats.height)) continue;
-
+//        if(t->isTower()&&(!u->canHitTower()))       continue;
         float dist = u->isGood ? (t->frontX() - u->frontX()) : (u->frontX() - t->frontX());
         bool inFrontOfBack = u->isGood ? (t->rect.x + t->rect.w > u->rect.x)
                                       : (t->rect.x < u->rect.x + u->rect.w);
@@ -553,7 +616,9 @@ void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile
         switch (u->state) {
             case UnitState::Moving:
                 if (hasEnemyInTriggerRange(u, targets)) {
+                    
                     u->state = UnitState::Windup;
+                    
                     u->stateStartTime = now;
                     u->onStartWindup(targets);
                 } else {
@@ -603,7 +668,7 @@ void updateProjectiles(vector<Projectile*>& projectiles, vector<Unit*>& targets,
             for (auto* t : targets) {
                 if (t->isDead()) continue;
                 if (!canHitHeight(t->basic_stats.height, p->canHitGnd, p->canHitSky)) continue;
-                if (std::find(p->hitIds.begin(), p->hitIds.end(), t->id) != p->hitIds.end()) continue;
+                if (find(p->hitIds.begin(), p->hitIds.end(), t->id) != p->hitIds.end()) continue;
 
                 if (SDL_HasRectIntersectionFloat(&p->rect, &t->rect)) {
                     t->takeDamage(p->atk, now);
@@ -629,7 +694,7 @@ void updateProjectiles(vector<Projectile*>& projectiles, vector<Unit*>& targets,
             float zoneLeft  = p->isAoE ? (impactX - p->splashRadius) : p->rect.x;
             float zoneRight = p->isAoE ? (impactX + p->splashRadius) : (p->rect.x + p->rect.w);
 
-            applyDamageZone(zoneLeft, zoneRight, impactX, p->atk, p->isAoE, p->canHitGnd, p->canHitSky, targets, now);
+            applyDamageZone(zoneLeft, zoneRight, impactX, p->atk, p->isAoE, p->canHitGnd, p->canHitSky, targets, now,false,true);
             p->expired = true;
         }
     }
@@ -746,7 +811,9 @@ enum class UnitKind {
     Melee,
     Archer,
     Shockwave,
-    Lightning
+    Lightning,
+    Giant,
+    Superlaser
 };
 
 struct UnitSlot {
@@ -787,7 +854,7 @@ struct AppState {
     // 所有座標都以「高 1080」的畫面來設計，SDL 會自動縮放到實際的螢幕大小
     float SCREEN_W = 1920.0f;         // 依照螢幕的長寬比，由 updateLayout 更新
     const float SCREEN_H = 1080.0f;
-    const float WORLD_W  = 2400.0f;
+    const float WORLD_W  = 3000.0f;
     const float WORLD_H  = 600.0f;
     const float gnd_y    = 440.0f;
     const float sky_y    = 260.0f;
@@ -803,19 +870,23 @@ struct AppState {
     static_assert(BTN_COUNT >= 2 && BTN_COUNT <= 10, "BTN_COUNT must be 2 ~ 10");
 
     // ---- 統一的單位定義表：我方（1~9, 0）與敵方（z x c v b n m , . /）共用 ----
-    static const int SLOT_COUNT = 10;
+    static const int SLOT_COUNT = 12;
     UnitSlot unitSlots[SLOT_COUNT] = {
         // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },        allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
         { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 0 (1 / z): Melee gnd notAOE canHITgnd
         { UnitKind::Archer,    {   80, 25, true,  false, false, 320.0f, 300,  800, 120.0f, gnd  }, {255, 170,  60, 255}, { 90, 210, 230, 255}, 40.f, 60.f,   0.0f,   0.0f, 650.0f,  0.0f }, // 1 (2 / x): Archer gnd notAOE canHITgnd
         { UnitKind::Archer,    {   80, 25, true,  true,  false, 320.0f, 300,  800, 120.0f, sky  }, {160, 255, 140, 255}, {255, 190,  90, 255}, 40.f, 60.f,   0.0f,   0.0f, 650.0f,  0.0f }, // 2 (3 / c): Archer sky notAOE canHITgnd canHITsky
-        { UnitKind::Archer,    {   70, 50, true,  false, true,  380.0f, 600, 1500, 100.0f, gnd  }, {200,  90, 255, 255}, {140, 120, 255, 255}, 40.f, 60.f,   0.0f,   0.0f, 650.0f, 65.0f }, // 3 (4 / v): Archer gnd isAOE canHITgnd
+        { UnitKind::Archer,    {   70, 50, true,  true, true,  380.0f, 600, 1500, 100.0f, gnd  }, {200,  90, 255, 255}, {140, 120, 255, 255}, 40.f, 60.f,   0.0f,   0.0f, 650.0f, 65.0f }, // 3 (4 / v): Archer gnd isAOE canHITgnd
         { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {220,  90,  90, 255}, { 80, 160, 210, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 4 (5 / b): Melee gnd notAOE canHITgnd
         { UnitKind::Lightning, { 1000, 65, true,  true,  true,  420.0f, 700, 2000, 100.0f, sky  }, {255, 230,  80, 255}, {220, 140, 255, 255}, 40.f, 60.f, 300.0f, 120.0f,   0.0f,  0.0f }, // 5 (6 / n): Lightning sky AOE canHITgnd canHITsky
         { UnitKind::Melee,     {  220, 45, true,  false, true,   40.0f, 500, 1200, 110.0f, gnd  }, {255,  60, 110, 255}, { 60, 150, 200, 255}, 40.f, 60.f,   0.0f,  55.0f,   0.0f,  0.0f }, // 6 (7 / m): Melee gnd isAOE canHITgnd
-        { UnitKind::Melee,     {  150, 35, true,  true,  false,  35.0f, 250,  600, 150.0f, both }, {100, 220, 255, 255}, {255, 130, 180, 255}, 40.f, 60.f,   0.0f,  40.0f,   0.0f,  0.0f }, // 7 (8 / ,): Melee both notAOE canHITgnd canHITsky
-        { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {230, 120,  80, 255}, { 90, 190, 210, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 8 (9 / .): Melee gnd notAOE canHITgnd
+        { UnitKind::Melee,     {  150, 35, true,  true,  false,  35.0f, 250,  600, 150.0f, both }, {100, 220, 255, 255}, {255, 130, 180, 255}, 40.f, 150.f,   0.0f,  40.0f,   0.0f,  0.0f }, // 7 (8 / ,): Melee both notAOE canHITgnd canHITsky
+        { UnitKind::Melee,     {  150, 35, false,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {230, 120,  80, 255}, { 90, 190, 210, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 8 (9 / .): Melee gnd notAOE canHITgnd
         { UnitKind::Shockwave, {   90, 55, true,  true,  true,  360.0f, 550, 1800, 100.0f, sky  }, { 80, 220, 255, 255}, {255,  90, 150, 255}, 40.f, 60.f,   0.0f,   0.0f, 420.0f,  0.0f }, // 9 (0 / /): Shockwave sky AOE canHITgnd canHITsky
+        { UnitKind::Giant,  {  1500, 100, true,  true, true,  20.0f, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 200.f,   0.0f,  35.0f,   0.0f,  0.0f },
+        { UnitKind::Superlaser,  {  100, 100, true,  false, true,  630, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }
+        
+        // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },        allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
     };
 
     // ---- 召喚按鈕：第 i 列對應 unitSlots 的第 i 個角色（錢統一 20 塊，僅 1、2 使用圖片） ----
@@ -896,22 +967,27 @@ Unit* spawnUnit(AppState* state, int slotIdx, bool isGood) {
     if (slotIdx < 0 || slotIdx >= AppState::SLOT_COUNT) return nullptr;
     const UnitSlot& slot = state->unitSlots[slotIdx];
     STATS st = isGood ? state->getUpgradedStats(slotIdx) : slot.stats;
-
+        
     Unit* u = nullptr;
     if (slot.kind == UnitKind::Melee) {
         u = new Melee(st, isGood, slot.hitOffset, slot.hitLength);
-    } else if (slot.kind == UnitKind::Archer) {
-        u = new Archer(st, isGood, slot.projSpeed, slot.splashRadius);
-    } else if (slot.kind == UnitKind::Shockwave) {
+    } else if (slot.kind == UnitKind::Archer) {u = new Archer(st, isGood, slot.projSpeed, slot.splashRadius);}
+    else if (slot.kind == UnitKind::Shockwave) {
         float waveTop = state->sky_y - 40.0f;
         float waveH   = state->ground.y - waveTop;
         u = new ShockwaveUnit(st, isGood, slot.projSpeed, st.triggerRange + 160.0f, waveTop, waveH);
-    } else {
-        u = new LightningUnit(st, isGood, slot.hitOffset, slot.hitLength, state->ground.y);
+    }
+    else if(slot.kind == UnitKind::Lightning)
+    {u = new LightningUnit(st, isGood, slot.hitOffset, slot.hitLength, state->ground.y);}
+    else if(slot.kind == UnitKind::Giant){
+        u = new Giant(st, isGood, slot.hitOffset, slot.hitLength);
+    }
+    else if(slot.kind == UnitKind::Superlaser){
+        u = new Superlaser(st, isGood);
     }
 
     float spawnX = getSpawnX(state, isGood, slot.w);
-    float spawnY = (st.height == sky) ? state->sky_y : state->gnd_y;
+    float spawnY = (st.height == sky) ? state->sky_y : (state->ground.y - slot.h);
     u->rect   = {spawnX, spawnY, slot.w, slot.h};
     u->sprite = isGood ? slot.sprite : nullptr;
     u->color  = isGood ? slot.allyColor : slot.enemyColor;
@@ -1216,9 +1292,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     updateLayout(state);
 
     // 放置測試用的我方／敵方塔（共用同一個 class Tower，靠 isGood 區分）
-    spawnTower(state, 1,   20.0f, true);   // 我方主塔
-    spawnTower(state, 0, 1100.0f, false);  // 敵方前哨塔（打爆後可佔領）
-    spawnTower(state, 1, 2200.0f, false);  // 敵方主塔
+    spawnTower(state, 1,   20.0f, true);   // 中心 65
+    spawnTower(state, 0,  730.0f, false);  // 中心 765
+    spawnTower(state, 0, 1430.0f, false);  // 中心 1465
+    spawnTower(state, 0, 2130.0f, false);  // 中心 2165
+    spawnTower(state, 1, 2820.0f, false);  // 中心 2865（右邊距 20）
 
     return SDL_APP_CONTINUE;
 }
@@ -1251,6 +1329,8 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
         if (event->key.scancode == SDL_SCANCODE_COMMA)  spawnUnit(state, 7, false); // 敵方 8: Melee both notAOE canHITgnd canHITsky
         if (event->key.scancode == SDL_SCANCODE_PERIOD) spawnUnit(state, 8, false); // 敵方 9: Melee gnd notAOE canHITgnd
         if (event->key.scancode == SDL_SCANCODE_SLASH)  spawnUnit(state, 9, false); // 敵方 0: Shockwave sky AOE canHITgnd canHITsky
+        if (event->key.scancode == SDL_SCANCODE_L)  spawnUnit(state, 10, false); // 敵方 : Shockwave sky AOE canHITgnd canHITsky
+        if (event->key.scancode == SDL_SCANCODE_K)  spawnUnit(state, 11, false);
     }
 
     return SDL_APP_CONTINUE;
