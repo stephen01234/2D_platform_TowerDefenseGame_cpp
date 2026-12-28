@@ -6,7 +6,6 @@
 #include <random>
 #include <cstdint>
 #include <cmath>
-#include <cstring>
 #include <string>
 #include <memory>
 #include "Animation.h"
@@ -22,6 +21,8 @@ int generateId() {
 
 const SDL_Color WHITE = {255, 255, 255, 255};
 const SDL_Color RED   = {255, 90, 90, 255};
+
+const float GROUND_Y = 500.0f;   // 地面的高度（世界座標）
 
 struct AppState;     // 前向宣告，內容在後面
 struct ButtonSlot;
@@ -181,7 +182,6 @@ struct STATS {
 };
 
 struct Projectile {
-    uint64_t id;
     SDL_FRect rect;
     bool isGood;
     int atk;
@@ -198,7 +198,6 @@ struct Projectile {
     bool canHitSky;
     bool expired = false;
     vector<uint64_t> hitIds;     // 貫穿投射物記錄已命中的單位 ID，避免每幀重複扣血
-    bool isDealAvgDmg=false;
 
     // 畫面用（不影響傷害判定）
     ProjectileArt art = ART_NONE;
@@ -282,10 +281,9 @@ public:
         return canHitHeight(targetHeight, basic_stats.canHitGnd, basic_stats.canHitSky);
     }
     virtual bool isTower() const {return false;}
-    virtual bool canHitTower()const {return true;}
 };
 
-int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now,bool DealAvgDmg,bool canHitTower);
+void applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now,bool DealAvgDmg,bool canHitTower);
 SDL_FRect worldToScreen(const SDL_FRect& worldRect, const SDL_FRect& camera);
 size_t getRandomIndex(size_t count);
 
@@ -299,21 +297,10 @@ public:
 
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
         const STATS& st = basic_stats;
-        attackEffectUntil = now + 120;
         float zoneLeft  = isGood ? (frontX() + hitOffset) : (frontX() - hitOffset - hitLength);
         float zoneRight = zoneLeft + hitLength;
         applyDamageZone(zoneLeft, zoneRight, frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now,false,true);
         if (effects) effects->play(zoneEffect, (zoneLeft + zoneRight) * 0.5f, rect.y + rect.h, now);
-    }
-
-    void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
-        if (art || now >= attackEffectUntil) return;   // 有圖的角色，揮擊已經畫在動畫裡
-        float zoneLeft = isGood ? (frontX() + hitOffset)
-                                : (frontX() - hitOffset - hitLength);
-        SDL_FRect slashWorld = { zoneLeft, rect.y + 10.0f, hitLength, rect.h - 20.0f };
-        SDL_FRect slashScreen = worldToScreen(slashWorld, camera);
-        SDL_SetRenderDrawColor(renderer, 255, 230, 80, 200);
-        SDL_RenderFillRect(renderer, &slashScreen);
     }
 };
 
@@ -326,7 +313,6 @@ public:
         : Unit(st, isG), projSpeed(projSpd), splashRadius(splash) {}
 
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
-        attackEffectUntil = now + 120;
 
         const float projW = 28.0f, projH = 20.0f;
         float originX = muzzle().x;
@@ -365,7 +351,6 @@ public:
         }
 
         Projectile* p = new Projectile();
-        p->id = generateId();
         p->isGood = isGood;
         p->rect = {originX - projW * 0.5f, originY - projH * 0.5f, projW, projH};
         p->atk = basic_stats.atk;
@@ -378,7 +363,6 @@ public:
         p->isAoE = basic_stats.isAoE;
         p->canHitGnd = basic_stats.canHitGnd;
         p->canHitSky = basic_stats.canHitSky;
-        p->isDealAvgDmg=false;
         p->art = projectileArt;
         p->aimDist = aimDist;
         if (projectileArt == ART_ITEMS)  p->artRow = (int)getRandomIndex(3);
@@ -402,7 +386,6 @@ public:
         float fall  = rect.y + rect.h - size * 0.5f - from.y;            // 從鼎口到地面的高度
 
         Projectile* p = new Projectile();
-        p->id = generateId();
         p->isGood = isGood;
         p->rect = { from.x - size * 0.5f, from.y - size * 0.5f, size, size };
         p->atk = basic_stats.atk;
@@ -431,19 +414,9 @@ public:
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override
     {
         const STATS& st = basic_stats;
-        attackEffectUntil = now + 120;
         float L_Z = isGood? frontX()+hitOffset:frontX()-hitLength-hitOffset;
         float R_Z = isGood ? frontX()+hitOffset+hitLength: frontX()-hitLength;
         applyDamageZone(L_Z, R_Z, frontX(), st.atk, st.isAoE, st.canHitGnd, st.canHitSky, targets, now,true,true);
-        
-    }
-    void renderAttackEffect(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
-        if (art || now >= attackEffectUntil) return;
-        float zoneLeft = isGood?  (frontX() + hitOffset)  : (frontX() - hitOffset - hitLength);
-        SDL_FRect slashWorld = { zoneLeft, rect.y + 10.0f, hitLength, 200 };
-        SDL_FRect slashScreen = worldToScreen(slashWorld, camera);
-        SDL_SetRenderDrawColor(renderer, 255, 230, 80, 200);
-        SDL_RenderFillRect(renderer, &slashScreen);
         
     }
     
@@ -461,19 +434,16 @@ public:
         : Unit(st, isG), waveSpeed(spd), waveMaxDist(maxDist), waveTopY(topY), waveHeight(height) {}
 
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override {
-        attackEffectUntil = now + 120;
 
         float waveW = 24.0f;
         float startX = isGood ? frontX() : (frontX() - waveW);
 
         Projectile* p = new Projectile();
-        p->id = generateId();
         p->isGood = isGood;
         p->rect = { startX, waveTopY, waveW, waveHeight };
         p->atk = basic_stats.atk;
         p->vx = isGood ? waveSpeed : -waveSpeed;
         p->vy = 0.0f;
-        p->angle = std::atan2(p->vy, p->vx);
         p->spawnTime = now;
         p->maxDistance = waveMaxDist;
         p->splashRadius = 0.0f;
@@ -481,7 +451,6 @@ public:
         p->isPiercing = true;
         p->canHitGnd = basic_stats.canHitGnd;
         p->canHitSky = basic_stats.canHitSky;
-        p->isDealAvgDmg=true;
         p->art = ART_SCROLL;       // 畫面由 ScrollEffect 負責，衝擊波本身不用畫
         projectiles.push_back(p);
 
@@ -501,7 +470,6 @@ public:
     float beamRange;                         // 光束從嘴巴往前打多遠
 
     Superlaser(STATS st, bool isG, float range) : Unit(st, isG), beamRange(range) {}
-    bool canHitTower() const override {return false;}
     void releaseAttack(vector<Unit*>& targets, vector<Projectile*>& projectiles, Uint64 now) override
     {
         const STATS& st = basic_stats;
@@ -549,7 +517,6 @@ public:
 
     float lockedStrikeLeft = 0.0f;
     bool hasLockedTarget = false;
-    float lastStrikeLeft = 0.0f;  // 記錄上次落雷位置，供特效繪製使用
 
     static constexpr float DIVE_SPEED = 1500.0f;
     static constexpr float DIVE_TOP_Y = -60.0f;   // 從畫面上方開始衝
@@ -590,7 +557,6 @@ public:
 
         float zoneLeft  = getZoneLeft();
         float zoneRight = zoneLeft + strikeWidth;
-        lastStrikeLeft  = zoneLeft;
         hasLockedTarget = false;
 
         // 傷害由範圍內的敵人平分
@@ -601,7 +567,6 @@ public:
 
         // 俯衝的藍鵲是一個往下飛的貫穿投射物，衝到誰誰就受傷
         Projectile* p = new Projectile();
-        p->id = generateId();
         p->isGood = isGood;
         p->rect = { zoneLeft, DIVE_TOP_Y, strikeWidth, 80.0f };
         p->atk = st.atk / max(1, count);
@@ -696,7 +661,7 @@ size_t getRandomIndex(size_t count) {
     return dist(rng);
 }
 
-int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now,bool DealAvgDmg,bool isHardHitTower ) {
+void applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool isAoE, bool canHitGnd, bool canHitSky, vector<Unit*>& targets, Uint64 now,bool DealAvgDmg,bool isHardHitTower ) {
     vector<TargetCandidate> candidates;
 
     for (auto& t : targets) {
@@ -711,7 +676,7 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool i
         }
     }
 
-    if (candidates.empty()) return 0;
+    if (candidates.empty()) return;
 
     if (isAoE) {
         double d=0;
@@ -725,7 +690,7 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool i
             else c.unit->takeDamage(d, now);
             
         }
-        return static_cast<int>(candidates.size());
+        return;
     }
 
     float minDist = candidates[0].dist;
@@ -742,7 +707,6 @@ int applyDamageZone(float zoneLeft, float zoneRight, float refX, int atk, bool i
 
     Unit* chosenTarget = closestGroup[getRandomIndex(closestGroup.size())];
     chosenTarget->takeDamage(atk, now);
-    return 1;
 }
 
 // 蓄力開始時，看最近的目標在天上還是地上（長頸鹿要換動作）
@@ -760,7 +724,6 @@ void Unit::onStartWindup(const vector<Unit*>& targets) {
 bool hasEnemyInTriggerRange(const Unit* u, const vector<Unit*>& targets) {
     for (const auto& t : targets) {
         if (t->isDead() || !u->canTargetHeight(t->basic_stats.height)) continue;
-//        if(t->isTower()&&(!u->canHitTower()))       continue;
         float dist = u->isGood ? (t->frontX() - u->frontX()) : (u->frontX() - t->frontX());
         bool inFrontOfBack = u->isGood ? (t->rect.x + t->rect.w > u->rect.x)
                                       : (t->rect.x < u->rect.x + u->rect.w);
@@ -829,7 +792,6 @@ void updateUnits(vector<Unit*>& units, vector<Unit*>& targets, vector<Projectile
 }
 
 void updateProjectiles(vector<Projectile*>& projectiles, vector<Unit*>& targets, EffectManager& effects, float dt, Uint64 now) {
-    const float GROUND_Y = 500.0f;
     for (auto& p : projectiles) {
         if (p->expired) continue;
 
@@ -1061,8 +1023,6 @@ struct AppState {
     float SCREEN_W = 1920.0f;         // 依照螢幕的長寬比，由 updateLayout 更新
     const float SCREEN_H = 1080.0f;
     const float WORLD_W  = 5000.0f;
-    const float WORLD_H  = 600.0f;
-    const float gnd_y    = 440.0f;
     const float sky_y    = 260.0f;
 
     // 5 座塔：第一座的中心、塔和塔的距離（背景圖也是照這個距離畫的）
@@ -1116,7 +1076,7 @@ struct AppState {
         { UnitKind::Archer,     {  80, 60, true,  true,  false, 320.0f, 300,  800, 120.0f, sky  }, {160, 255, 140, 255}, {255, 190,  90, 255}, 180.f, 110.f, 0.0f,   0.0f, 650.0f,  0.0f, ART_BULLET,  FX_NONE }, // 12 (敵方專用): 飛碟，在空中發射子彈
     };
 
-    // ---- 召喚按鈕：第 i 列對應 unitSlots 的第 i 個角色（錢統一 20 塊） ----
+    // ---- 召喚按鈕：第 i 列對應 unitSlots 的第 i 個角色 ----
     ButtonSlot buttonSlots[BTN_COUNT] = {
         // 價錢, 冷卻(ms)
         { 35,  2500 }, // 1: Ubike
@@ -1186,18 +1146,6 @@ struct AppState {
             { UNIT_UFO, 6.0f, 12.0f, 5 },
         },
     };
-/*
-    UNIT_LUGGAGE,    // 3: 行李箱
-    UNIT_TRAIN,      // 4: 火車頭
-    UNIT_MAGPIE,     // 5: 藍鵲
-    UNIT_ELEPHANT,   // 6: 大象
-    UNIT_GIRAFFE,    // 7: 長頸鹿
-    UNIT_CAULDRON,   // 8: 毛公鼎
-    UNIT_PAINTING,   // 9: 圖畫
-    UNIT_GIANT,      // 10: 熔岩巨人
-    UNIT_LIZARD,     // 11: 小蜥蜴
-    UNIT_UFO         // 12: 飛碟
-*/
     Wallet wallet = Wallet(50, 1000, 20.0f);    // 開局金額、上限、每秒增加（第 1 關的數值）
     // ================================================
 
@@ -1213,7 +1161,7 @@ struct AppState {
     Uint64 bannerUntil = 0;                             // 關卡名稱顯示到什麼時候
     bool isUnlocked(int slot) const { return slot < unlockedByStage[bestStage - 1]; }
 
-    SDL_FRect ground = {0, 500, WORLD_W + SCREEN_W, 100};
+    SDL_FRect ground = {0, GROUND_Y, WORLD_W + SCREEN_W, 100};
     vector<Unit*> ally;
     vector<Unit*> enemy;
     vector<Projectile*> allyProjectiles;
