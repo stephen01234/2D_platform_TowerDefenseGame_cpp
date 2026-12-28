@@ -854,7 +854,7 @@ struct AppState {
     // 所有座標都以「高 1080」的畫面來設計，SDL 會自動縮放到實際的螢幕大小
     float SCREEN_W = 1920.0f;         // 依照螢幕的長寬比，由 updateLayout 更新
     const float SCREEN_H = 1080.0f;
-    const float WORLD_W  = 3000.0f;
+    const float WORLD_W  = 4300.0f;
     const float WORLD_H  = 600.0f;
     const float gnd_y    = 440.0f;
     const float sky_y    = 260.0f;
@@ -881,10 +881,10 @@ struct AppState {
         { UnitKind::Lightning, { 1000, 65, true,  true,  true,  420.0f, 700, 2000, 100.0f, sky  }, {255, 230,  80, 255}, {220, 140, 255, 255}, 40.f, 60.f, 300.0f, 120.0f,   0.0f,  0.0f }, // 5 (6 / n): Lightning sky AOE canHITgnd canHITsky
         { UnitKind::Melee,     {  220, 45, true,  false, true,   40.0f, 500, 1200, 110.0f, gnd  }, {255,  60, 110, 255}, { 60, 150, 200, 255}, 40.f, 60.f,   0.0f,  55.0f,   0.0f,  0.0f }, // 6 (7 / m): Melee gnd isAOE canHITgnd
         { UnitKind::Melee,     {  150, 35, true,  true,  false,  35.0f, 250,  600, 150.0f, both }, {100, 220, 255, 255}, {255, 130, 180, 255}, 40.f, 150.f,   0.0f,  40.0f,   0.0f,  0.0f }, // 7 (8 / ,): Melee both notAOE canHITgnd canHITsky
-        { UnitKind::Melee,     {  150, 35, false,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {230, 120,  80, 255}, { 90, 190, 210, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 8 (9 / .): Melee gnd notAOE canHITgnd
+        { UnitKind::Melee,     {  150, 35, true,  false, false,  30.0f, 250,  600, 150.0f, gnd  }, {230, 120,  80, 255}, { 90, 190, 210, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }, // 8 (9 / .): Melee gnd notAOE canHITgnd
         { UnitKind::Shockwave, {   90, 55, true,  true,  true,  360.0f, 550, 1800, 100.0f, sky  }, { 80, 220, 255, 255}, {255,  90, 150, 255}, 40.f, 60.f,   0.0f,   0.0f, 420.0f,  0.0f }, // 9 (0 / /): Shockwave sky AOE canHITgnd canHITsky
-        { UnitKind::Giant,  {  1500, 100, true,  true, true,  20.0f, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 200.f,   0.0f,  35.0f,   0.0f,  0.0f },
-        { UnitKind::Superlaser,  {  100, 100, true,  false, true,  630, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }
+        { UnitKind::Giant,  {  1500, 100, true,  true, true,  20.0f, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 250.f,   0.0f,  35.0f,   0.0f,  0.0f },
+        { UnitKind::Superlaser,  {  100, 100, true,  false, true,  700, 350,  600, 150.0f, both  }, {255,  60,  60, 255}, { 60, 180, 220, 255}, 40.f, 60.f,   0.0f,  35.0f,   0.0f,  0.0f }
         
         // kind, { maxHp, atk, canHitGnd, canHitSky, isAoE, triggerRange, windupMs, cooldownMs, speed, height },        allyColor,          enemyColor,         w,    h,    offset, length, projSpd, splash
     };
@@ -914,7 +914,7 @@ struct AppState {
 
     int upgradeAtk = 10;                        // 每升 1 級增加的攻擊力
     int upgradeHp  = 15;                        // 每升 1 級增加的血量
-    Wallet wallet = Wallet(50, 1000, 10.0f);    // 開局金額、上限、每秒增加
+    Wallet wallet = Wallet(50, 1000, 25.0f);    // 開局金額、上限、每秒增加
     // ================================================
 
     GameUI ui = GameUI(buttonSlots, BTN_COUNT);
@@ -1293,10 +1293,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
 
     // 放置測試用的我方／敵方塔（共用同一個 class Tower，靠 isGood 區分）
     spawnTower(state, 1,   20.0f, true);   // 中心 65
-    spawnTower(state, 0,  730.0f, false);  // 中心 765
-    spawnTower(state, 0, 1430.0f, false);  // 中心 1465
-    spawnTower(state, 0, 2130.0f, false);  // 中心 2165
-    spawnTower(state, 1, 2820.0f, false);  // 中心 2865（右邊距 20）
+    spawnTower(state, 0,  1000.0f, false);  // 中心 765
+    spawnTower(state, 0, 2070.0f, false);  // 中心 1465
+    spawnTower(state, 0, 3140.0f, false);  // 中心 2165
+    spawnTower(state, 1, 4210.0f, false);  // 中心 2865（右邊距 20）
 
     return SDL_APP_CONTINUE;
 }
