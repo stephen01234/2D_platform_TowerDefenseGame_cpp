@@ -1,15 +1,10 @@
 #pragma once
-// =====================================================================
-// 音樂與音效（main.cpp 會用到的聲音 class 都放在這裡）
-//
-//   SoundEffect    一個短音效：載入 WAV、限制同一個聲音不要疊太密
-//   MusicPlayer    背景音樂：一邊播一邊解碼 MP3，播完自動從頭開始
-//   AudioManager   擁有並管理以上全部（組合），main.cpp 只跟它溝通
-//
-// 音量不在這裡調，請改 main.cpp 裡 AppState 的 musicVolume、buttonVolume、hitVolume
-//
-// SDL3 本身不能讀 MP3，所以用公開授權的 dr_mp3.h 解碼（https://github.com/mackron/dr_libs）
-// =====================================================================
+// 音樂跟音效的 class 都放這裡
+// SoundEffect：一個音效 (WAV)
+// MusicPlayer：背景音樂 (MP3)，會一直重播
+// AudioManager：管理上面兩個，main.cpp 只會用到這個
+// 音量在 main.cpp 的 musicVolume、buttonVolume、hitVolume 調
+// SDL3 不能讀 MP3，所以用別人寫的 dr_mp3.h（https://github.com/mackron/dr_libs）
 #include <SDL3/SDL.h>
 #include <memory>
 #include <string>
@@ -19,7 +14,7 @@
 #define DR_MP3_NO_STDIO
 #include "dr_mp3.h"
 
-// 找聲音檔。依序找：執行檔旁邊、目前資料夾、原始碼旁邊；都沒有就回傳空字串
+// 找聲音檔，找不到就回傳空字串
 inline std::string findSoundFile(const std::string& file) {
     std::vector<std::string> paths;
     if (const char* base = SDL_GetBasePath()) paths.push_back(std::string(base) + file);
@@ -35,20 +30,20 @@ inline std::string findSoundFile(const std::string& file) {
     return "";
 }
 
-// ---------------------------- SoundEffect ----------------------------
+// --- SoundEffect ---
 
 class SoundEffect {
 private:
     SDL_AudioSpec spec = {};
     Uint8* data = nullptr;
     Uint32 length = 0;
-    Uint64 minGapMs = 0;     // 同一個音效至少隔多久才能再播一次
+    Uint64 minGapMs = 0;     // 隔多久才能再播一次
     Uint64 lastPlay = 0;
 
 public:
     SoundEffect() = default;
     ~SoundEffect() { SDL_free(data); }
-    SoundEffect(const SoundEffect&) = delete;             // 裡面有自己的記憶體，禁止複製
+    SoundEffect(const SoundEffect&) = delete;             // 裡面有自己的記憶體，不能複製
     SoundEffect& operator=(const SoundEffect&) = delete;
 
     void load(const std::string& file, Uint64 gapMs) {
@@ -59,7 +54,7 @@ public:
     }
     bool isReady(Uint64 now) const { return data && (lastPlay == 0 || now - lastPlay >= minGapMs); }
 
-    // speed：1 = 原本的音高，越大越高越短
+    // speed 越大聲音越高越短
     void playOn(SDL_AudioStream* stream, float volume, float speed, Uint64 now) {
         lastPlay = now;
         SDL_SetAudioStreamFormat(stream, &spec, nullptr);
@@ -70,15 +65,15 @@ public:
     }
 };
 
-// ---------------------------- MusicPlayer ----------------------------
+// --- MusicPlayer ---
 
 class MusicPlayer {
 private:
-    void* fileData = nullptr;          // 整個 MP3 檔（壓縮過的，幾 MB 而已）
+    void* fileData = nullptr;          // 整個 MP3 檔
     drmp3 decoder = {};
     bool opened = false;
-    drmp3_uint64 position = 0;         // 播到第幾個取樣
-    drmp3_uint64 loopEnd = 0;          // 播到這裡就從頭開始，0 = 播到檔案結束
+    drmp3_uint64 position = 0;         // 播到哪裡
+    drmp3_uint64 loopEnd = 0;          // 播到這裡就重播，0 = 播到最後
     SDL_AudioStream* stream = nullptr;
 
     void rewind() {
@@ -86,11 +81,11 @@ private:
         position = 0;
     }
 
-    // SDL 的聲音執行緒快沒資料時會呼叫這裡，要多少就解碼多少
-    // 不放在主迴圈，這樣畫面卡住時音樂也不會斷
+    // SDL 快沒聲音可以播的時候會自己呼叫這個，要多少就解碼多少
+    // 不寫在主迴圈是因為畫面卡住時音樂會斷
     static void SDLCALL feed(void* userdata, SDL_AudioStream* stream, int additional, int) {
         MusicPlayer* self = static_cast<MusicPlayer*>(userdata);
-        const int CHUNK = 1024;                          // 一次最多解碼幾個取樣
+        const int CHUNK = 1024;                          // 一次解碼多少
         float buffer[CHUNK * 2];
         const int frameBytes = (int)(sizeof(float) * self->decoder.channels);
         bool justRewound = false;
@@ -99,8 +94,8 @@ private:
             drmp3_uint64 want = CHUNK;
             if (self->loopEnd > 0) want = SDL_min(want, self->loopEnd - self->position);
             drmp3_uint64 got = want > 0 ? drmp3_read_pcm_frames_f32(&self->decoder, want, buffer) : 0;
-            if (got == 0) {                              // 播完了：從頭開始，無限循環
-                if (justRewound) return;                 // 從頭也讀不到東西，檔案有問題，避免卡死
+            if (got == 0) {                              // 播完了，從頭再播
+                if (justRewound) return;                 // 從頭還是讀不到就是檔案壞了，不然會無限迴圈
                 self->rewind();
                 justRewound = true;
                 continue;
@@ -141,7 +136,7 @@ public:
     }
 
     void stop() {
-        SDL_DestroyAudioStream(stream);                  // 先停掉聲音執行緒的呼叫，才能釋放解碼器
+        SDL_DestroyAudioStream(stream);                  // 要先停掉 stream 才能刪 decoder
         stream = nullptr;
         if (opened) drmp3_uninit(&decoder);
         opened = false;
@@ -151,20 +146,20 @@ public:
     }
 };
 
-// ---------------------------- AudioManager ----------------------------
+// --- AudioManager ---
 
 enum SoundId {
-    SOUND_BUTTON,       // 按鈕：成功召喚
-    SOUND_DENY,         // 按鈕：錢不夠、冷卻中或還沒解鎖
+    SOUND_BUTTON,       // 召喚成功
+    SOUND_DENY,         // 錢不夠、還在冷卻或沒解鎖
     SOUND_HIT,          // 角色受傷
-    SOUND_HIT_TOWER,    // 城堡受傷
+    SOUND_HIT_TOWER,    // 塔受傷
     SOUND_COUNT
 };
 
 class AudioManager {
 private:
-    static const int VOICES = 12;                        // 最多同時播幾個音效
-    SDL_AudioDeviceID device = 0;                        // 0 = 沒有聲音裝置，遊戲照樣可以玩
+    static const int VOICES = 12;                        // 最多同時幾個音效
+    SDL_AudioDeviceID device = 0;                        // 0 = 沒有喇叭，還是可以玩
     SoundEffect sounds[SOUND_COUNT];
     std::vector<SDL_AudioStream*> voices;
     MusicPlayer music;
@@ -177,7 +172,7 @@ public:
             SDL_Log("No audio device: %s", SDL_GetError());
             return;
         }
-        // 檔名、最短間隔（ms）。一群角色同時受傷時，間隔可以避免聲音疊在一起變得很吵
+        // 檔名、間隔(ms)，一堆角色同時受傷會很吵所以要隔一下
         sounds[SOUND_BUTTON].load("sound/button.wav", 0);
         sounds[SOUND_DENY].load("sound/deny.wav", 0);
         sounds[SOUND_HIT].load("sound/hit.wav", 70);
@@ -202,13 +197,13 @@ public:
         if (device) music.play(device, file, volume, loopSec);
     }
 
-    // volume：0 = 靜音，1 = 原本大小；varyPitch：每次的音高差一點點，連續播放才不會單調
+    // varyPitch：每次音高差一點點，不然一直重複很單調
     void play(SoundId id, float volume, bool varyPitch = false) {
         Uint64 now = SDL_GetTicks();
         if (!device || volume <= 0.0f || !sounds[id].isReady(now)) return;
         float speed = varyPitch ? 0.9f + SDL_randf() * 0.2f : 1.0f;
         for (SDL_AudioStream* voice : voices) {
-            if (SDL_GetAudioStreamAvailable(voice) > 0) continue;   // 還在播別的音效
+            if (SDL_GetAudioStreamAvailable(voice) > 0) continue;   // 這個還在播，換下一個
             sounds[id].playOn(voice, volume, speed, now);
             return;
         }

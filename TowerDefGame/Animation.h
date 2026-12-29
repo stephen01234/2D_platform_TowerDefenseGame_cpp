@@ -1,17 +1,14 @@
 #pragma once
-// =====================================================================
-// 圖片與動畫（main.cpp 會用到的畫面 class 都放在這裡）
-//
-//   SpriteSheet      一張 spritesheet：載入、切格子、畫出其中一格
-//   Animator         記錄「現在播哪個動畫、播到第幾格」
-//   CharacterArt     一個角色的圖：spritesheet + 發射點
-//   Effect（抽象）─┬─ SheetEffect    播一次就消失的特效（命中、煙塵…）
-//                  ├─ FadeEffect     角色死亡：變灰、縮小、淡出
-//                  └─ ScrollEffect   富春山居圖的大卷軸：打開 → 停一下 → 收回
-//   EffectManager    擁有並管理所有特效（組合）
-//   Background       天空、遠山、5 個地點
-//   Assets           擁有全部圖片，程式結束時統一釋放
-// =====================================================================
+// 圖片跟動畫的 class 都放這裡
+// SpriteSheet：一張動畫圖，可以畫出其中一格
+// Animator：現在播哪個動畫、播到第幾格
+// CharacterArt：一個角色的圖
+// Effect：特效的父類別
+// SheetEffect：播一次就不見的，像命中、煙塵
+// FadeEffect：角色死掉時淡出，ScrollEffect：圖畫的大卷軸
+// EffectManager：管理全部特效
+// Background：背景
+// Assets：全部的圖都存在這裡
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
@@ -20,7 +17,7 @@
 #include <string>
 #include <vector>
 
-// 載入 picture/ 裡的 PNG。依序找：執行檔旁邊、目前資料夾、原始碼旁邊
+// 讀 PNG，會找執行檔旁邊、目前資料夾、程式碼旁邊
 inline SDL_Surface* loadPicture(const std::string& file) {
     std::vector<std::string> paths;
     if (const char* base = SDL_GetBasePath()) paths.push_back(std::string(base) + "picture/" + file);
@@ -36,14 +33,14 @@ inline SDL_Surface* loadPicture(const std::string& file) {
     return nullptr;
 }
 
-// ---------------------------- SpriteSheet ----------------------------
+// --- SpriteSheet ---
 
 class SpriteSheet {
 private:
     SDL_Texture* tex = nullptr;
-    int cellW = 0, cellH = 0;        // 一格的大小（圖片像素）
-    float unit = 2.0f;               // 圖片的 1 個像素 = 幾個世界單位（越大顆粒越粗）
-    SDL_FRect content = {0, 0, 0, 0}; // 第一格裡「真的有畫東西」的範圍（圖片像素）
+    int cellW = 0, cellH = 0;        // 一格多大（像素）
+    float unit = 2.0f;               // 圖的 1 像素等於遊戲裡多少，越大看起來越粗
+    SDL_FRect content = {0, 0, 0, 0}; // 第一格裡真的有畫東西的範圍
 
     void findContent(SDL_Surface* surf) {
         int left = cellW, top = cellH, right = -1, bottom = -1;
@@ -62,7 +59,7 @@ private:
 public:
     SpriteSheet() = default;
     ~SpriteSheet() { if (tex) SDL_DestroyTexture(tex); }
-    SpriteSheet(const SpriteSheet&) = delete;              // 裡面有貼圖的指標，禁止複製
+    SpriteSheet(const SpriteSheet&) = delete;              // 裡面有 texture 的指標，不能複製
     SpriteSheet& operator=(const SpriteSheet&) = delete;
 
     bool load(SDL_Renderer* renderer, const std::string& file, int cols, int rows, float worldPerPixel) {
@@ -75,17 +72,17 @@ public:
         tex = SDL_CreateTextureFromSurface(renderer, surf);
         SDL_DestroySurface(surf);
         if (!tex) return false;
-        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);   // 放大時維持一格一格的像素，不要變模糊
-        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);     // 煙塵是半透明的
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);   // 放大不要變模糊，才有像素的感覺
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);     // 煙塵有半透明
         return true;
     }
 
     bool  ready()  const { return tex != nullptr; }
     float worldW() const { return cellW * unit; }
     float worldH() const { return cellH * unit; }
-    float padBottom() const { return (cellH - content.y - content.h) * unit; }   // 腳底到格子下緣的空白
+    float padBottom() const { return (cellH - content.y - content.h) * unit; }   // 腳底到格子下面的空白
 
-    // 畫出第 row 列、第 col 格。dst 是畫面上的位置（世界單位，已扣掉攝影機）
+    // 畫第 row 列第 col 格，dst 是畫面上的位置
     void draw(SDL_Renderer* renderer, int col, int row, const SDL_FRect& dst, bool flip = false,
               double angle = 0.0, SDL_Color tint = {255, 255, 255, 255}) const {
         if (!tex) return;
@@ -93,7 +90,7 @@ public:
         drawPart(renderer, src, dst, flip, angle, tint);
     }
 
-    // 只畫出圖片的一部分（src 的單位是圖片像素）
+    // 只畫圖的一部分
     void drawPart(SDL_Renderer* renderer, const SDL_FRect& src, const SDL_FRect& dst, bool flip = false,
                   double angle = 0.0, SDL_Color tint = {255, 255, 255, 255}) const {
         if (!tex) return;
@@ -101,11 +98,11 @@ public:
         SDL_SetTextureAlphaMod(tex, tint.a);
         SDL_RenderTextureRotated(renderer, tex, &src, &dst, angle, nullptr,
                                  flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
-        SDL_SetTextureColorMod(tex, 255, 255, 255);     // 同一張圖大家共用，畫完要還原
+        SDL_SetTextureColorMod(tex, 255, 255, 255);     // 大家共用同一張圖，用完要改回來
         SDL_SetTextureAlphaMod(tex, 255);
     }
 
-    // 把角色置中畫進按鈕的框裡（只取有畫東西的範圍，才不會太小）
+    // 把角色畫在按鈕裡，只取有畫東西的地方不然會太小
     void drawIcon(SDL_Renderer* renderer, const SDL_FRect& area, Uint8 brightness) const {
         if (!tex) return;
         float scale = std::min(area.w / content.w, area.h / content.h);
@@ -116,9 +113,9 @@ public:
     float pixelToWorld() const { return unit; }
 };
 
-// ---------------------------- Animator ----------------------------
+// --- Animator ---
 
-// 順序 = spritesheet 的第幾列
+// 順序就是圖的第幾列
 enum class Clip { Idle, Walk, Windup, Attack, Hurt, WindupAir, AttackAir };
 
 inline int clipFrames(Clip clip) {
@@ -129,7 +126,7 @@ inline int clipFrames(Clip clip) {
 class Animator {
 private:
     static constexpr Uint64 ATTACK_FRAME_MS = 80;
-    static constexpr int HOLD_FRAME = 2;   // 攻擊的第 3 格可以停住（藍鵲消失中、卷軸還沒收回）
+    static constexpr int HOLD_FRAME = 2;   // 攻擊的第 3 格可以停住，藍鵲跟卷軸會用到
 
     Clip clip = Clip::Idle;
     Uint64 start = 0;
@@ -142,11 +139,11 @@ public:
     Clip current() const { return clip; }
     bool isAttack() const { return clip == Clip::Attack || clip == Clip::AttackAir; }
 
-    void loop(Clip next, Uint64 now, Uint64 msPerFrame) {          // 循環播放；已經在播就不要從頭開始
+    void loop(Clip next, Uint64 now, Uint64 msPerFrame) {          // 一直重複播，已經在播就不用重來
         if (clip == next) return;
         clip = next; start = now; frameMs = msPerFrame; holdMs = 0;
     }
-    void playFor(Clip next, Uint64 now, Uint64 totalMs) {          // 播一次，剛好在 totalMs 播完
+    void playFor(Clip next, Uint64 now, Uint64 totalMs) {          // 播一次，在 totalMs 內播完
         clip = next; start = now; holdMs = 0;
         frameMs = std::max<Uint64>(1, totalMs / clipFrames(next));
     }
@@ -171,15 +168,15 @@ public:
     }
 };
 
-// ---------------------------- 角色的圖 ----------------------------
+// --- 角色的圖 ---
 
 struct CharacterArt {
     SpriteSheet sheet;
-    SpriteSheet leftSheet;             // 朝左專用（只有圖畫：直接翻轉的話，畫會左右相反）
-    bool hasAirAttack = false;         // 長頸鹿：打天空是另一套動作
-    SDL_FPoint muzzle = {40.0f, 50.0f}; // 發射點：從格子的底部中央算，往前、往上幾個世界單位
+    SpriteSheet leftSheet;             // 往左的圖，只有圖畫需要，直接翻的話畫會左右相反
+    bool hasAirAttack = false;         // 長頸鹿打天空的動作不一樣
+    SDL_FPoint muzzle = {40.0f, 50.0f}; // 丟東西的位置，從格子底部中間算
 
-    // (footX, footY) = 腳底中心在畫面上的位置
+    // (footX, footY) 是腳底中間
     void draw(SDL_Renderer* renderer, const Animator& anim, Uint64 now, float footX, float footY,
               bool faceRight, SDL_Color tint = {255, 255, 255, 255}, float scale = 1.0f) const {
         const SpriteSheet& s = (!faceRight && leftSheet.ready()) ? leftSheet : sheet;
@@ -192,7 +189,7 @@ struct CharacterArt {
 enum ProjectileArt { ART_NONE = -1, ART_LAPTOP, ART_FEATHER, ART_ITEMS, ART_DIVE, ART_CABBAGE, ART_SCROLL, ART_ROLLER, ART_BEAM, ART_BULLET, PROJECTILE_ART_COUNT };
 enum EffectArt { FX_NONE = -1, FX_HIT, FX_DEATH, FX_SHOCKWAVE, FX_CABBAGE, FX_DIVE, FX_DIVE_HIT, FX_TOWER, EFFECT_ART_COUNT };
 
-// ---------------------------- 特效 ----------------------------
+// --- 特效 ---
 
 class Effect {
 protected:
@@ -211,7 +208,7 @@ class SheetEffect : public Effect {
 private:
     const SpriteSheet& sheet;
     float x, y;            // 世界座標
-    bool onGround;         // true = (x, y) 是底部中央，false = 正中央
+    bool onGround;         // true = (x, y) 是底部中間，false = 正中間
     Uint64 frameMs;
 
 public:
@@ -228,7 +225,7 @@ public:
 class FadeEffect : public Effect {
 private:
     const CharacterArt& art;
-    Animator pose;         // 停在死亡那一刻的姿勢
+    Animator pose;         // 死掉那一刻的動作
     float footX, footY;
     bool faceRight;
 
@@ -237,7 +234,7 @@ public:
         : Effect(now, 400), art(a), pose(anim), footX(x), footY(y), faceRight(right) {}
 
     void render(SDL_Renderer* renderer, const SDL_FRect& camera, Uint64 now) const override {
-        float t = (float)(now - start) / (float)lifeMs;    // 0 → 1
+        float t = (float)(now - start) / (float)lifeMs;    // 從 0 到 1
         Uint8 c = (Uint8)(255 - 125 * t);
         SDL_Color tint = { c, c, c, (Uint8)(255 * (1.0f - t)) };
         art.draw(renderer, pose, start, footX - camera.x, footY - camera.y, faceRight, tint, 1.0f - 0.3f * t);
@@ -249,7 +246,7 @@ private:
     static constexpr Uint64 STAY_MS = 180, CLOSE_MS = 260;
     const SpriteSheet& scroll;
     const SpriteSheet& roller;
-    float x, bottomY;      // 角色這一側的卷軸位置、地面
+    float x, bottomY;      // 卷軸的位置和地板
     float lead, speed, maxW;
     bool toRight;
     Uint64 openMs;
@@ -257,7 +254,7 @@ private:
 public:
     static Uint64 totalMs(float distance, float speed) { return (Uint64)(distance / speed * 1000.0f) + STAY_MS + CLOSE_MS; }
 
-    // lead = 一開始就露出的寬度（角色中心到身體前緣），之後以 speed 往前打開 distance 這麼遠
+    // lead 是一開始就露出來的寬度，之後用 speed 打開 distance 這麼遠
     ScrollEffect(const SpriteSheet& s, const SpriteSheet& r, float px, float groundY, float leadW,
                  float spd, float distance, bool right, Uint64 now)
         : Effect(now, totalMs(distance, spd)), scroll(s), roller(r), x(px), bottomY(groundY),
@@ -272,10 +269,10 @@ public:
         else if (t > openMs + STAY_MS) w = maxW * (1.0f - (float)(t - openMs - STAY_MS) / (float)CLOSE_MS);
         w = SDL_clamp(w, 0.0f, maxW);
 
-        // 紙面：依打開的寬度，從整幅畫切出一段。兩個方向都不翻轉，畫才不會左右相反
+        // 畫中間的紙，看打開多少就切多少，不能翻轉不然畫會相反
         float unit = scroll.pixelToWorld(), full = scroll.worldW(), h = scroll.worldH();
         float left = (toRight ? x : x - w) - camera.x, top = bottomY - h - camera.y;
-        for (float done = 0.0f; done < w; ) {                            // 比整幅畫還長時，接著畫下一段
+        for (float done = 0.0f; done < w; ) {                            // 比整張畫還長就接著再畫一次
             float part = std::min(full, w - done);
             float srcX = toRight ? 0.0f : full - part;
             SDL_FRect src = { srcX / unit, 0.0f, part / unit, h / unit };
@@ -295,14 +292,14 @@ class Assets;
 
 class EffectManager {
 private:
-    std::vector<std::unique_ptr<Effect>> effects;   // unique_ptr：從 vector 移除時自動 delete
+    std::vector<std::unique_ptr<Effect>> effects;   // 用 unique_ptr 就不用自己 delete
     const Assets* assets = nullptr;
 
 public:
     void setAssets(const Assets* a) { assets = a; }
     const Assets* getAssets() const { return assets; }
     void add(std::unique_ptr<Effect> e) { effects.push_back(std::move(e)); }
-    void play(EffectArt art, float x, float y, Uint64 now);   // 播一個一次性的特效
+    void play(EffectArt art, float x, float y, Uint64 now);   // 播一次就不見的特效
     void clear() { effects.clear(); }
     void update(Uint64 now) {
         effects.erase(std::remove_if(effects.begin(), effects.end(),
@@ -315,16 +312,16 @@ public:
     }
 };
 
-// ---------------------------- 背景 ----------------------------
+// --- 背景 ---
 
 class Background {
 private:
     static constexpr int PLACE_COUNT = 5;
-    static constexpr float TOP_Y = 104.0f;       // 圖片上緣的世界座標（地面剛好落在 y = 500）
+    static constexpr float TOP_Y = 104.0f;       // 圖片上面的 y，這樣地板剛好在 500
     SpriteSheet sky, bossSky, far;
     SpriteSheet places[PLACE_COUNT];
 
-    // 左右重複鋪滿整個畫面。speed = 跟著攝影機移動的比例，越小感覺越遠
+    // 左右重複畫滿，speed 越小看起來越遠
     static void tile(SDL_Renderer* renderer, const SpriteSheet& s, const SDL_FRect& camera, float speed, float y, Uint8 alpha = 255) {
         float w = s.worldW();
         if (w <= 0.0f) return;
@@ -345,12 +342,12 @@ public:
             places[i].load(renderer, std::string("background/") + NAMES[i] + ".png", 1, 1, 3.0f);
     }
 
-    // firstCenter = 第一座塔的中心，spacing = 塔距；第 i 張圖的正中央對齊第 i 座塔
+    // 第 i 張背景的中間對到第 i 座塔
     void render(SDL_Renderer* renderer, const SDL_FRect& camera, float groundY, float firstCenter, float spacing) const {
         float top = TOP_Y - camera.y;
         tile(renderer, sky, camera, 0.05f, top);
 
-        // 越靠近火山，天空越紅
+        // 越靠近火山天空越紅
         float bossX = firstCenter + spacing * (PLACE_COUNT - 1);
         float t = (camera.x + camera.w * 0.5f - (bossX - spacing * 0.95f)) / (spacing * 0.6f);
         if (t > 0.0f) tile(renderer, bossSky, camera, 0.05f, top, (Uint8)(255 * std::min(t, 1.0f)));
@@ -358,23 +355,23 @@ public:
         tile(renderer, far, camera, 0.3f, groundY - far.worldH() - camera.y);
         for (int i = 0; i < PLACE_COUNT; i++) {
             float x = firstCenter + spacing * i - places[i].worldW() * 0.5f - camera.x;
-            if (x > camera.w || x + places[i].worldW() < 0.0f) continue;       // 畫面外的不用畫
+            if (x > camera.w || x + places[i].worldW() < 0.0f) continue;       // 看不到的不用畫
             SDL_FRect dst = { SDL_floorf(x * 2.0f) * 0.5f, top, places[i].worldW(), places[i].worldH() };
             places[i].draw(renderer, 0, 0, dst);
         }
     }
 };
 
-// ---------------------------- 全部圖片 ----------------------------
+// --- 全部的圖 ---
 
 class Assets {
 public:
-    static constexpr int CHARACTER_COUNT = 13;   // 和 unitSlots 的順序相同
+    static constexpr int CHARACTER_COUNT = 13;   // 順序跟 unitSlots 一樣
     static constexpr int TOWER_COUNT = 5;
 
     CharacterArt characters[CHARACTER_COUNT];
-    SpriteSheet towers[TOWER_COUNT];             // 全新 = 我方
-    SpriteSheet ruins[TOWER_COUNT];              // 戰損 = 敵方
+    SpriteSheet towers[TOWER_COUNT];             // 沒壞的，我方用
+    SpriteSheet ruins[TOWER_COUNT];              // 壞掉的，敵方用
     SpriteSheet projectiles[PROJECTILE_ART_COUNT];
     SpriteSheet effects[EFFECT_ART_COUNT];
     Background background;
